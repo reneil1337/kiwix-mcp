@@ -42,6 +42,35 @@ export function canonicalHitKey(
   return `${hit.book.toLowerCase()}::${normalizedPath}`;
 }
 
+const LISTING_LIKE_PATH_RE = /(?:^|\/)questions\/tagged(?:\/|$)/i;
+
+/**
+ * Returns true for listing-like paths such as Stack Exchange tag pages
+ * (`questions/tagged/...`) that should sort after article-shaped hits.
+ */
+export function isListingLikeHit(hit: Pick<SearchHit, "path">): boolean {
+  const decoded = safeDecodePath(hit.path).replace(/^\/+/, "");
+  return LISTING_LIKE_PATH_RE.test(decoded);
+}
+
+/**
+ * Stably partitions hits so article-shaped results come before listing-like
+ * pages (for example Stack Exchange tag pages) while preserving the relative
+ * order inside each group.
+ */
+export function demoteListingHits(hits: SearchHit[]): SearchHit[] {
+  const regular: SearchHit[] = [];
+  const listing: SearchHit[] = [];
+  for (const hit of hits) {
+    if (isListingLikeHit(hit)) {
+      listing.push(hit);
+    } else {
+      regular.push(hit);
+    }
+  }
+  return [...regular, ...listing];
+}
+
 function titleRelevance(title: string, query: string | undefined): number {
   if (!query) return 0;
   const q = query.trim().toLowerCase();
@@ -124,6 +153,12 @@ export function mergeAndRankHits(
   entries.sort((a, b) => {
     if (Math.abs(a.rrfScore - b.rrfScore) > 1e-12) {
       return b.rrfScore - a.rrfScore;
+    }
+
+    const listingA = isListingLikeHit(a.hit);
+    const listingB = isListingLikeHit(b.hit);
+    if (listingA !== listingB) {
+      return listingA ? 1 : -1;
     }
 
     const relevanceA = titleRelevance(a.hit.title, query);

@@ -379,9 +379,29 @@ describe("formatSearchResult", () => {
     expect(output).toContain(
       "- multi-language/unsupported search: multi_lang_book"
     );
-    expect(output).toContain("- unknown book ids: ghost_book");
+    expect(output).toContain(
+      "- unknown book ids: ghost_book — book ids must come from `kiwix_books`."
+    );
     expect(output).toContain(
       "- failed books: broken_book (HTTP 500 Internal Server Error); bad_xml (Could not parse search results)"
+    );
+  });
+
+  it("explains when all requested book ids were unknown", () => {
+    const result = makeSearchResult([], {
+      totalTargetBooks: 0,
+      answeredBooks: [],
+      hitBooks: [],
+      notFoundBooks: ["nonexistent_book_id"],
+    });
+
+    const output = formatSearchResult(result);
+
+    expect(output).toContain(
+      "- unknown book ids: nonexistent_book_id — book ids must come from `kiwix_books`."
+    );
+    expect(output).toContain(
+      "No valid books matched the requested book ids; use exact ids from `kiwix_books`."
     );
   });
 

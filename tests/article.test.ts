@@ -353,6 +353,27 @@ describe("extractArticleMarkdown", () => {
     expect(markdown).not.toContain("generic header chrome");
   });
 
+  it("unwraps Kiwix placeholder home links instead of emitting dead-end URIs", () => {
+    const { markdown } = extractArticleMarkdown(
+      `<div id="mw-content-text">
+        <p>
+          <a href="../home/not_yet_available">Offline copy</a>,
+          <a href="/content/wiki/home/unavailable_offline">Unavailable</a>,
+          <a href="../home/external_content_page">External page</a>, and
+          <a href="Inorganic_compound">real article</a>.
+        </p>
+      </div>`,
+      { book: "wiki", path: "A/Water" },
+    );
+    expect(markdown).not.toContain("home/not_yet_available");
+    expect(markdown).not.toContain("home/unavailable_offline");
+    expect(markdown).not.toContain("home/external_content");
+    expect(markdown).toContain("Offline copy");
+    expect(markdown).toContain("Unavailable");
+    expect(markdown).toContain("External page");
+    expect(markdown).toContain("[real article](kiwix://wiki/A/Inorganic_compound)");
+  });
+
   it("flattens complex Wikipedia infobox and nested tables without leaking raw HTML", () => {
     const { markdown } = extractArticleMarkdown(
       `<div id="mw-content-text">

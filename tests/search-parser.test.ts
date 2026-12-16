@@ -236,6 +236,29 @@ describe("parseSearchHtml", () => {
     expect(result.hits[2]?.wordCount).toBeUndefined();
   });
 
+  it("decodes HTML entities and strips inline tags from titles and metadata", () => {
+    const fixture = `
+<div class="header">Results <b>1-2</b> of <b>2</b> for <b>"lactic"</b></div>
+<div class="results">
+  <ul>
+    <li>
+      <a href="/content/wiki/A/Page_One">&amp;lt;i&amp;gt;Limosilactobacillus pontis&amp;lt;/i&amp;gt;</a>
+      <cite>...&amp;lt;b&amp;gt;bold&amp;lt;/b&amp;gt; &amp;amp; entities...</cite>
+      <div class="book-title">from &amp;lt;em&amp;gt;Wiki&amp;amp;Co&amp;lt;/em&amp;gt;</div>
+    </li>
+    <li>
+      <a href="/content/wiki/A/Page_Two">&lt;i&gt;Short &amp; Sweet&lt;/i&gt;</a>
+    </li>
+  </ul>
+</div>
+`;
+    const result = parseSearchHtml(fixture);
+    expect(result.hits[0]?.title).toBe("Limosilactobacillus pontis");
+    expect(result.hits[0]?.snippet).toBe("...<b>bold</b> & entities...");
+    expect(result.hits[0]?.bookTitle).toBe("Wiki&Co");
+    expect(result.hits[1]?.title).toBe("Short & Sweet");
+  });
+
   it("skips entries without a usable href", () => {
     const fixture = `
 <div class="results">

@@ -1,5 +1,5 @@
 import type { CatalogCache } from "./catalog.js";
-import { mergeAndRankHits } from "./ranking.js";
+import { demoteListingHits, mergeAndRankHits } from "./ranking.js";
 import { rerankHits } from "./rerank.js";
 import { classifySearchError, parseSearchHtml } from "./search-parser.js";
 import type {
@@ -410,7 +410,7 @@ export async function searchLibrary(
     }
   }
 
-  const hits = finalHits.slice(0, limit);
+  const hits = demoteListingHits(finalHits).slice(0, limit);
   const durationMs = Math.max(0, Date.now() - startedAt);
 
   const metadata: SearchMetadata = {

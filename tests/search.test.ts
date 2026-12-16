@@ -358,6 +358,76 @@ describe("searchLibrary", () => {
     expect(result.hits[2]!.rrfScore).toBeCloseTo(1 / 62, 10);
   });
 
+  it("demotes Stack Exchange tag pages behind article hits even when reranked higher", async () => {
+    let rerankDocuments: string[] = [];
+    const { deps } = createDeps({
+      books: [
+        { id: "wiki", title: "Wiki", tags: "_ftindex:yes" },
+        { id: "se", title: "Stack Exchange", tags: "_ftindex:yes" },
+      ],
+      config: { rerank: makeRerankConfig() },
+      searchHandler: (bookId) => {
+        if (bookId === "wiki") {
+          return htmlResponse(
+            renderSearch([
+              {
+                href: "/content/wiki/Berlin",
+                title: "Berlin",
+                snippet: "Berlin article",
+              },
+            ]),
+          );
+        }
+        return htmlResponse(
+          renderSearch([
+            {
+              href: "/content/se/questions/tagged/berlin_page=2",
+              title: "questions/tagged/berlin_page=2",
+              snippet: "Tagged berlin questions",
+            },
+            {
+              href: "/content/se/questions/123/best-berlin-tips",
+              title: "Best Berlin tips",
+              snippet: "Question about Berlin",
+            },
+          ]),
+        );
+      },
+      rerankHandler: (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          documents?: string[];
+        };
+        rerankDocuments = body.documents ?? [];
+        const tagIndex = rerankDocuments.findIndex((doc) =>
+          doc.includes("questions/tagged/berlin_page=2"),
+        );
+        const questionIndex = rerankDocuments.findIndex((doc) =>
+          doc.includes("Best Berlin tips"),
+        );
+        const articleIndex = rerankDocuments.findIndex((doc) =>
+          doc.includes("Berlin article"),
+        );
+        return jsonResponse({
+          results: [
+            { index: tagIndex, relevance_score: 0.99 },
+            { index: questionIndex, relevance_score: 0.8 },
+            { index: articleIndex, relevance_score: 0.2 },
+          ],
+        });
+      },
+    });
+
+    const result = await searchLibrary({ query: "Berlin" }, deps);
+
+    expect(result.metadata.ranking.mode).toBe("reranked");
+    expect(rerankDocuments.length).toBe(3);
+    expect(result.hits.map((hit) => hit.path)).toEqual([
+      "questions/123/best-berlin-tips",
+      "Berlin",
+      "questions/tagged/berlin_page=2",
+    ]);
+  });
+
   it("resolves explicit book identifiers and reports unknown ones in notFoundBooks", async () => {
     const { deps, searchCalls } = createDeps({
       books: [

@@ -1,6 +1,7 @@
 import { load, type CheerioAPI } from "cheerio";
 import type { ParsedSearchPage, SearchHit } from "./types.js";
 import {
+  decodeHtmlEntities,
   extractBookAndPathFromHref,
   formatKiwixUri,
   resolveArticleTarget,
@@ -41,7 +42,13 @@ function normalizeWhitespace(raw: string): string {
 }
 
 function cleanSnippet(raw: string): string {
-  return normalizeWhitespace(raw).replace(/\.{4,}/g, "...");
+  return normalizeWhitespace(decodeHtmlEntities(raw)).replace(/\.{4,}/g, "...");
+}
+
+function cleanSearchTitle(raw: string): string {
+  const decoded = decodeHtmlEntities(raw);
+  const strippedTags = decoded.replace(/<\/?[a-zA-Z][^>]*>/g, " ");
+  return normalizeWhitespace(strippedTags);
 }
 
 function resolveHitTarget(
@@ -217,7 +224,7 @@ export function parseSearchHtml(
       return;
     }
 
-    const linkTitle = normalizeWhitespace(link.text());
+    const linkTitle = cleanSearchTitle(link.text());
     let title = linkTitle;
     if (title.length === 0) {
       const segments = target.path.split("/").filter((segment) => segment.length > 0);
@@ -231,7 +238,7 @@ export function parseSearchHtml(
     let bookTitle: string | undefined;
     const bookTitleElement = item.find(".book-title").first();
     if (bookTitleElement.length > 0) {
-      const cleanedBookTitle = normalizeWhitespace(bookTitleElement.text())
+      const cleanedBookTitle = cleanSearchTitle(bookTitleElement.text())
         .replace(/^from(?:\s+|$)/i, "")
         .trim();
       if (cleanedBookTitle.length > 0) {

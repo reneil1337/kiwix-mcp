@@ -206,13 +206,18 @@ Search one or more books for a pattern.
 
 `kiwix-serve` searches one book at a time and returns HTML without relevance
 scores. The bridge fans requests out concurrently, applies a per-book timeout
-and an overall deadline, deduplicates hits and returns what arrived in time
-together with partial-result metadata (which books answered, timed out or have
-no full-text index). Cross-book ordering uses reciprocal rank by default; if a
-reranker is configured and enabled, the merged head is reordered by it.
+and an overall deadline, decodes hit titles (including inline markup and HTML
+entities), deduplicates hits, demotes Stack Exchange tag listing pages
+(`questions/tagged/...`) behind article-shaped hits, and returns what arrived in
+time together with partial-result metadata (which books answered, timed out,
+have no full-text index, or had unknown ids). Cross-book ordering uses reciprocal
+rank by default; if a reranker is configured and enabled, the merged head is
+reordered by it.
 
 Each hit includes the book id, path, title, snippet, word count and a
-`kiwix://<book>/<path>` citation URI.
+`kiwix://<book>/<path>` citation URI. Use 2–5 keywords rather than full
+sentences; for non-English requests run two separate searches (native language
+and English translation) and merge hits by URI.
 
 ### `kiwix_read`
 
@@ -226,6 +231,9 @@ Read an article or page from a book.
 Fetches the page from `/content/<book>/<path>`, strips the Kiwix chrome and
 navigation, converts the body to clean Markdown/text and rewrites internal
 links to `kiwix://` URIs so follow-up reads stay inside the tool surface.
+Kiwix placeholder links under `home/` (`home/not_yet_available`,
+`home/unavailable_offline`, `home/external_content...`) are unwrapped so no
+dead-end `kiwix://` link is emitted.
 
 Some ZIMs contain non-HTML payloads (PDFs, images, data files). The bridge
 reports unsupported media types clearly instead of returning binary noise.

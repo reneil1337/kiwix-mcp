@@ -73,6 +73,9 @@ URI rules enforced by the bridge:
 - Internal links in Markdown returned by `kiwix_read` are rewritten to
   `kiwix://` URIs. Root-relative `/content/<book>/<path>` links and relative
   article links are resolved into citations; external links stay as normal URLs.
+- Kiwix placeholder paths under `home/` (`home/not_yet_available`,
+  `home/unavailable_offline`, `home/external_content...`) are unwrapped so their
+  text remains but no dead-end `kiwix://` link is emitted.
 - Agents should cite the exact `uri` strings returned by the tools rather than
   constructing book ids or paths by hand.
 

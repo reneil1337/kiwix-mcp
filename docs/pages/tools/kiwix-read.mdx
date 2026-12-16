@@ -129,6 +129,9 @@ Every `a[href]` inside the chosen root is resolved:
   anchor is removed).
 - Root-relative links are rewritten only when they point at
   `/content/<book>/...`; other root-relative links are unwrapped.
+- Kiwix placeholder paths under `home/` (`home/not_yet_available`,
+  `home/unavailable_offline`, and `home/external_content...`) are unwrapped so
+  their anchor text stays but no dead-end `kiwix://` link is emitted.
 - External links are preserved as-is, including explicit schemes such as
   `https:` and `mailto:` and protocol-relative `//` URLs.
 - Unsafe schemes `javascript:`, `data:`, `blob:`, and `vbscript:` are stripped

@@ -5,6 +5,7 @@ import {
   decodeHtmlEntities,
   extractBookAndPathFromHref,
   formatKiwixUri,
+  isKiwixPlaceholderPath,
   normalizeArticlePath,
   parseKiwixUri,
   resolveArticleTarget,
@@ -346,6 +347,38 @@ describe("resolveRelativeLink", () => {
     expect(resolveRelativeLink("my_book", "A/Water", "/catalog/v2/entries")).toBeNull();
     expect(resolveRelativeLink("my_book", "A/Water", "/skin/foo.css")).toBeNull();
     expect(resolveRelativeLink("my_book", "A/Water", "/content/")).toBeNull();
+  });
+
+  it("recognizes and drops Kiwix placeholder home paths", () => {
+    expect(isKiwixPlaceholderPath("home/not_yet_available")).toBe(true);
+    expect(isKiwixPlaceholderPath("home/unavailable_offline")).toBe(true);
+    expect(isKiwixPlaceholderPath("home/external_content")).toBe(true);
+    expect(isKiwixPlaceholderPath("book/home/external_content/foo")).toBe(true);
+    expect(isKiwixPlaceholderPath("/home/not_yet_available")).toBe(true);
+    expect(isKiwixPlaceholderPath("home")).toBe(false);
+    expect(isKiwixPlaceholderPath("A/home/article")).toBe(false);
+    expect(isKiwixPlaceholderPath("homepage")).toBe(false);
+
+    expect(
+      resolveRelativeLink("my_book", "A/Water", "../home/not_yet_available"),
+    ).toBeNull();
+    expect(
+      resolveRelativeLink(
+        "my_book",
+        "A/Water",
+        "/content/my_book/home/unavailable_offline",
+      ),
+    ).toBeNull();
+    expect(
+      resolveRelativeLink(
+        "my_book",
+        "A/Water",
+        "/content/other_book/home/external_content_page",
+      ),
+    ).toBeNull();
+    expect(
+      resolveRelativeLink("my_book", "A/Water", "home/not_yet_available"),
+    ).toBeNull();
   });
 
   it("rejects traversal that escapes into another book or out of content", () => {

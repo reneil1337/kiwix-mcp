@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RRF_K,
   canonicalHitKey,
+  demoteListingHits,
+  isListingLikeHit,
   mergeAndRankHits,
 } from "../src/ranking.js";
 import type { SearchHit } from "../src/types.js";
@@ -124,6 +126,47 @@ describe("mergeAndRankHits", () => {
       { rrfK: 10 },
     );
     expect(result.hits[0]!.rrfScore).toBeCloseTo(1 / 11, 12);
+  });
+
+  it("demotes Stack Exchange tag listing pages behind article-shaped hits", () => {
+    const tagPage = makeHit({
+      book: "travel",
+      path: "questions/tagged/berlin_page=2",
+      rankInBook: 1,
+      uri: "kiwix://travel/questions/tagged/berlin_page=2",
+    });
+    const article = makeHit({
+      book: "wiki",
+      path: "Berlin",
+      rankInBook: 1,
+      uri: "kiwix://wiki/Berlin",
+    });
+    const question = makeHit({
+      book: "travel",
+      path: "questions/123/best-berlin-tips",
+      rankInBook: 2,
+      uri: "kiwix://travel/questions/123/best-berlin-tips",
+    });
+
+    expect(isListingLikeHit(tagPage)).toBe(true);
+    expect(isListingLikeHit({ path: "/Questions/Tagged/Berlin" })).toBe(true);
+    expect(isListingLikeHit(question)).toBe(false);
+    expect(isListingLikeHit({ path: "A/Tagged_Page" })).toBe(false);
+
+    // Even when the tag page sorts by URI before the article on an RRF tie,
+    // non-listing hits come first.
+    const result = mergeAndRankHits([[tagPage], [article]]);
+    expect(result.hits.map((hit) => hit.uri)).toEqual([
+      "kiwix://wiki/Berlin",
+      "kiwix://travel/questions/tagged/berlin_page=2",
+    ]);
+
+    const ordered = demoteListingHits([tagPage, article, question]);
+    expect(ordered.map((hit) => hit.uri)).toEqual([
+      "kiwix://wiki/Berlin",
+      "kiwix://travel/questions/123/best-berlin-tips",
+      "kiwix://travel/questions/tagged/berlin_page=2",
+    ]);
   });
 
   it("deduplicates hits across lists, accumulates RRF score, and merges richer fields", () => {

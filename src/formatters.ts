@@ -144,6 +144,12 @@ export function formatSearchResult(result: SearchResult): string {
       `(${metadata.hitBooks.length} with hits)`
   );
 
+  if (metadata.notFoundBooks.length > 0) {
+    lines.push(
+      `- unknown book ids: ${metadata.notFoundBooks.join(", ")} — book ids must come from \`kiwix_books\`.`
+    );
+  }
+
   if (metadata.partial) {
     lines.push("");
     lines.push(
@@ -171,10 +177,6 @@ export function formatSearchResult(result: SearchResult): string {
     );
   }
 
-  if (metadata.notFoundBooks.length > 0) {
-    lines.push(`- unknown book ids: ${metadata.notFoundBooks.join(", ")}`);
-  }
-
   if (metadata.errorBooks.length > 0) {
     const errors = metadata.errorBooks
       .map(
@@ -189,6 +191,14 @@ export function formatSearchResult(result: SearchResult): string {
 
   if (hits.length === 0) {
     lines.push("No results found.");
+    if (
+      metadata.notFoundBooks.length > 0 &&
+      metadata.answeredBooks.length === 0
+    ) {
+      lines.push(
+        "No valid books matched the requested book ids; use exact ids from `kiwix_books`."
+      );
+    }
     lines.push(
       "Try `kiwix_suggest` for title matching or broaden your filters."
     );

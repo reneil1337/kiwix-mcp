@@ -23,17 +23,22 @@ offline ZIM library search, reading, and citation through four read-only tools
 Client configuration snippets live in
 [`references/client-configs.md`](references/client-configs.md).
 
-## Step 0 — Ask first: is `kiwix-mcp` already set up?
+## Step 0 — Start here: already connected or already set up?
 
-**Before assuming anything, ask the user whether they already have a `kiwix-mcp`
-server deployed or running** (on their LAN, homelab, cloud host, or local
-machine). Do **not** clone, install, build, or start a local server if they
-already have one reachable.
+**Shortcut:** if the four kiwix tools are already callable in this session
+(harnesses may prefix them, for example `mcp__kiwix__kiwix_books` — match by
+the `kiwix_*` suffix: `kiwix_books`, `kiwix_search`, `kiwix_read`,
+`kiwix_suggest`), or the user already supplied a server URL and optional auth
+key, **skip the setup questions and go straight to
+[Using the `kiwix-mcp` tools effectively](#using-the-kiwix-mcp-tools-effectively)**.
+
+Otherwise, ask the user whether they already have a `kiwix-mcp` server deployed
+or running (on their LAN, homelab, cloud host, or local machine). Do **not**
+clone, install, build, or start a local server if they already have one
+reachable.
 
 - If **yes** → follow **Branch A**.
 - If **no** → follow **Branch B**.
-- If the MCP tools are already connected in this session, you can use them
-  directly; still follow the usage guidance below.
 
 ## Branch A — Connect to an existing deployment
 
@@ -227,7 +232,9 @@ a built-in shelf with the same name, and inline `KIWIX_SHELVES` wins over
 ## Using the `kiwix-mcp` tools effectively
 
 All four tools are read-only and return compact text plus stable
-`kiwix://<book>/<path>` citation URIs.
+`kiwix://<book>/<path>` citation URIs. Harnesses may prefix tool names (for
+example `mcp__kiwix__kiwix_books`); match them by the `kiwix_*` suffix shown
+below.
 
 | Tool | Required | Optional | Purpose |
 | --- | --- | --- | --- |
@@ -236,32 +243,70 @@ All four tools are read-only and return compact text plus stable
 | `kiwix_read` | `uri`, or `book` + `path` | `max_chars` ≥ 1, `offset` ≥ 0 | Read a page as clean Markdown |
 | `kiwix_suggest` | `book`, `term` | `limit` 1–100 | Title suggestions for one book |
 
-### Discover the library first
+### Discover and scope first
 
-- Call `kiwix_books({ include_shelves: true })` to see available books and
-  shelves. Book results include the internal book id used by all other tools,
-  title, description, languages, category, tags, article count, and search
-  capability hints (`no_index`, `multilang_unsupported`).
+- Call `kiwix_books({ include_shelves: true })` once as your first call to see
+  available books, their exact `id`s, languages, categories, search capability
+  hints (`no_index`, `multilang_unsupported`), and shelf counts.
 - Built-in shelves: `encyclopedia`, `reference`, `qa`, `tech`, `books`,
   `science`, `diy`, `travel`. Custom shelves defined with `KIWIX_SHELVES` /
   `KIWIX_SHELVES_FILE` appear alongside them.
+- Pick the shelf that fits the question before searching. Unscoped fan-out
+  across a large library (100+ books) can hit the 8 s search deadline and come
+  back partial; scoped searches (one book, one shelf, or shelf + language) are
+  much faster and more complete.
+- Book ids must come from `kiwix_books` (the exact `id` shown in its output).
+  Unknown ids are reported as `unknown book ids:` in the search result metadata
+  and yield zero hits — never invent or guess book ids.
 - The catalogue is cached in memory (`KIWIX_CATALOG_TTL_MS`, default 5 minutes);
   pass `refresh: true` to bypass the cache when the library changes.
 
+### Cross-language search — translate and search twice
+
+Kiwix full-text search is lexical, and most ZIMs in a multilingual library are
+English. A query in the user's language only reaches same-language books.
+For any non-English request:
+
+1. Run `kiwix_search` twice: once with the user's own keywords, once with the
+   keywords translated into English. Two separate calls — never append the
+   translation into one query (terms are ANDed: `"Sauerteig sourdough"` matched
+   4 books, `"sourdough"` alone matched 39).
+2. Merge the hit lists, de-duplicate by `kiwix://` URI, then read the best
+   candidates with `kiwix_read`.
+3. Use the `language` filter when you know which language you want.
+   It accepts ISO 639-1 and ISO 639-2/3 codes (`de`/`deu`, `en`/`eng`).
+   `kiwix_books({ language: "deu" })` shows what exists in that language.
+4. Keep queries to 2–5 keywords. Natural-language sentences ("how do I
+   replace an iPhone 14 battery") rank noise; "iPhone 14 battery replacement"
+   gives clean hits — especially combined with a `shelf` filter.
+
+If a full-sentence query returns junk, reduce it to keywords and repeat before
+widening the scope.
+
 ### Search deliberately
 
+- Scope first, then widen: start with `kiwix_books({ include_shelves: true })`,
+  pick the matching `shelf` / `language` / `category` / explicit `books`, and
+  search scoped. After a thin or partial first search, re-run scoped to the
+  books that answered (use exact book ids from `kiwix_books`).
 - `kiwix_search` fans out per-book searches concurrently, so library-wide
-  searches can hit deadlines. Scope with `shelf`, `language`, `category`, or an
-  explicit `books` list (ids from `kiwix_books`) whenever possible.
+  searches can hit deadlines. Scope with `shelf`, `language`, `category`, or a
+  `books` list whenever possible.
 - Check the partial-result metadata instead of assuming an empty or short
   result is complete: `timedOutBooks`, `skippedDueToDeadlineBooks`,
   `noIndexBooks`, `unsupportedBooks`, `notFoundBooks`, `errorBooks`, plus
   `partial` and the ranking mode (`rrf` or reranked with model/fallback info).
 - Results are ordered by reciprocal rank fusion by default; when a reranker is
-  configured, `rerank` (or the server default) reorders the merged head. A
-  reranker failure falls back to RRF with the reason in metadata.
-- Each hit includes a `kiwix://<book>/<path>` URI; use it for follow-up reads
-  and citations.
+  configured, `rerank` (or the server default) reorders the merged head and
+  improves keyword queries. A reranker failure falls back to RRF with the reason
+  in metadata.
+- Prefer article-shaped hits. Stack Exchange `questions/tagged/...` paths are
+  tag-listing pages (not articles) and can dominate scoped searches; the tool
+  demotes them behind article-shaped hits, but skip them in favour of
+  `questions/<id>/<slug>` hits or other article pages when choosing what to
+  read.
+- Each hit includes a `kiwix://<book>/<path>` URI, word count, and rerank/RRF
+  score; use the `kiwix://` URI for follow-up reads and citations.
 
 ### Fall back to title lookup when needed
 
@@ -275,6 +320,10 @@ All four tools are read-only and return compact text plus stable
 - Read by URI: `kiwix_read({ uri: "kiwix://<book>/<path>" })`, or with
   `book` + `path`. Internal links are rewritten to `kiwix://` URIs; follow
   them with `kiwix_read` rather than switching to raw HTTP URLs.
+- Known placeholder links under `home/` (for example
+  `kiwix://<book>/home/not_yet_available`, `home/unavailable_offline`,
+  `home/external_content...`) are ZIM dead ends, not real content. The tool
+  unwraps/drops them from Markdown; do not retry them if you see them.
 - Long pages are paginated: `max_chars` defaults to
   `KIWIX_DEFAULT_MAX_CHARS` (20000). When a result is `truncated`, continue
   from `nextOffset` (or pass `offset` explicitly) until you have what you need.

@@ -99,6 +99,19 @@ export function normalizeArticlePath(rawPath: string): string {
   return stack.join("/");
 }
 
+const KIWIX_PLACEHOLDER_PATH_RE =
+  /(?:^|\/)home\/(?:not_yet_available|unavailable_offline|external_content)/i;
+
+/**
+ * Returns true for Kiwix ZIM placeholder paths such as
+ * `home/not_yet_available`, `home/unavailable_offline`, and
+ * `home/external_content...` that point at non-content stubs.
+ */
+export function isKiwixPlaceholderPath(path: string): boolean {
+  const normalized = decodePercentSafely(path).replace(/^\/+/, "");
+  return KIWIX_PLACEHOLDER_PATH_RE.test(normalized);
+}
+
 function assertValidBook(book: string): void {
   if (book.length === 0) {
     throw new UriError("Kiwix book id must be non-empty");
@@ -331,6 +344,9 @@ export function resolveRelativeLink(
     if (extracted === null) {
       return null;
     }
+    if (isKiwixPlaceholderPath(extracted.path)) {
+      return null;
+    }
     return composeKiwixUri(extracted.book, extracted.path, extracted.fragment);
   }
 
@@ -360,6 +376,9 @@ export function resolveRelativeLink(
 
   const extracted = extractBookAndPathFromHref(resolved.pathname);
   if (extracted === null || extracted.book !== currentBook) {
+    return null;
+  }
+  if (isKiwixPlaceholderPath(extracted.path)) {
     return null;
   }
 

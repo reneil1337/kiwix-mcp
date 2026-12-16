@@ -30,7 +30,11 @@ If non-empty `books` is supplied:
 - The tool loads the catalogue (using the shared TTL cache) and resolves each
   identifier against book `id` (exact, then case-insensitive) or catalogue
   `name` (case-insensitive).
-- Unknown identifiers are recorded in `notFoundBooks` and skipped.
+- Unknown identifiers are recorded in `notFoundBooks` and skipped. The
+  formatted output prints them right below the `books:` summary as
+  `- unknown book ids: <ids> — book ids must come from kiwix_books.` When no
+  valid books matched and hits are empty, an extra line explains that exact ids
+  from `kiwix_books` are required.
 - Matched targets are deduplicated by internal book id, and all of them are
   live-probed, regardless of any cached `no_index` or
   `multilang_unsupported` capability.
@@ -54,9 +58,11 @@ GET ${baseUrl}/search?content=<book>&pattern=<query>&pageLength=<pageLength>
 ```
 
 The HTML response is parsed for its result header and result list. Each parsed
-hit gets the book id, path, title (link text, falling back to the last path
-segment), cleaned snippet, word count when present, `bookTitle`, a 1-based
-`rankInBook`, and a canonical `kiwix://<book>/<path>` URI.
+hit gets the book id, path, title, cleaned snippet, word count when present,
+`bookTitle`, a 1-based `rankInBook`, and a canonical `kiwix://<book>/<path>`
+URI. Title and book-title text is HTML-entity decoded and stripped of inline
+markup (for example `&amp;lt;i&amp;gt;Name&amp;lt;/i&amp;gt;` becomes `Name`),
+and snippets are entity decoded and whitespace normalized.
 
 ## Timeouts, deadlines, and partial results
 
@@ -178,6 +184,31 @@ Metadata reports `totalRawHits` (all parsed hits before deduplication) and
 the final ranked list to `limit`; the formatted output shows each hit's
 `rrf: <score>` when it was ordered by RRF (or `rerank: <score>` when a reranker
 scored it).
+
+### Listing-like hit demotion
+
+Stack Exchange tag listing pages (`questions/tagged/...`) can dominate scoped
+searches even though they are indexes rather than articles. After RRF ordering
+(and again after optional reranking), the tool stably partitions hits so
+article-shaped hits come before listing-like paths, preserving relative order
+within each group. `limit` is applied after this demotion, so tag pages only
+fill remaining slots after article-shaped hits.
+
+## Query tips
+
+- **Keep queries to 2–5 keywords.** Full-text search is lexical: natural-language
+  sentences (`how do I replace an iPhone 14 battery`) rank noise, while
+  `iPhone 14 battery replacement` with `shelf: "diy"` returns clean hits.
+- **Cross-language search:** most ZIMs in a multilingual library are English. For
+  non-English requests run two separate queries (the user's keywords and their
+  English translation), then merge and deduplicate by `kiwix://` URI. Never
+  concatenate both languages into one query — search terms are ANDed, so mixing
+  languages over-constrains results.
+- **Scope first:** call `kiwix_books({ include_shelves: true })` once, choose a
+  `shelf` / `language` / `category` / `books` scope, then search. Use exact book
+  ids from `kiwix_books`; unknown ids are listed under `unknown book ids:` and
+  yield zero hits. After a thin or partial search, re-run scoped to the books
+  that answered.
 
 ## Optional cross-encoder reranking
 

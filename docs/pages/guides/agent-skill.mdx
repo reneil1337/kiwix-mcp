@@ -38,9 +38,11 @@ You can also copy the directory instead of symlinking. Restart or reload your ag
 
 Once the skill is installed, an agent follows this workflow when the user asks to connect or configure `kiwix-mcp`.
 
-### 1. Check for an existing deployment
+### 1. Check for an existing deployment (or an active session)
 
-The agent first asks whether `kiwix-mcp` is already deployed and reachable. If it is not, the agent points the user to the [Quickstart](/quickstart) or [Deployment](/guides/deployment) guide before attempting to configure any client.
+If the four kiwix tools are already callable in the session (tool names may carry a harness prefix such as `mcp__kiwix__kiwix_books`; match by the `kiwix_*` suffix) or the user already supplied a server URL and optional auth key, the agent skips the setup questions and goes straight to the querying best practices below.
+
+Otherwise, the agent first asks whether `kiwix-mcp` is already deployed and reachable. If it is not, the agent points the user to the [Quickstart](/quickstart) or [Deployment](/guides/deployment) guide before attempting to configure any client.
 
 ### 2. Collect connection details
 
@@ -77,10 +79,10 @@ For HTTP clients, the URL is the verified `<base-url>/mcp` endpoint and the tran
 
 The skill also encodes a recommended tool-use order so agents answer efficiently from an offline ZIM library:
 
-1. **Start with `kiwix_books`.** Discover the available books, their internal book ids, languages, categories, and shelves. Use `query`, `language`, `category`, `shelf`, or `tag` filters to narrow the catalogue instead of guessing book ids. Use `include_shelves: true` to see named collections.
-2. **Search with `kiwix_search`.** Use full-text search when you need body-text matches. Prefer targeting a specific `books` list or a `shelf`/`language` filter to reduce fan-out and stay within the deadline. Keep `limit` small and raise `deadline_ms` only when necessary. If results are partial, note which books timed out rather than assuming nothing exists.
+1. **Start with `kiwix_books`.** Discover the available books, their internal book ids, languages, categories, and shelves. Use `query`, `language`, `category`, `shelf`, or `tag` filters to narrow the catalogue instead of guessing book ids. Use `include_shelves: true` to see named collections, pick the shelf that fits the question, then search scoped to it; unscoped fan-out over a large library can hit the deadline and return partial results.
+2. **Search with `kiwix_search`.** Use 2–5 keywords rather than full sentences. For non-English requests, run two separate searches (native keywords and their English translation), then merge and de-duplicate hits by `kiwix://` URI; never append a translation into the same query because terms are ANDed. Use the `language` filter when known (`de`/`deu`, `en`/`eng`). Prefer targeting a specific `books` list or a `shelf`/`language` filter to reduce fan-out and stay within the deadline. Keep `limit` small and raise `deadline_ms` only when necessary. If results are partial, note which books timed out rather than assuming nothing exists; unknown book ids are reported under `unknown book ids:`. Prefer article-shaped hits over Stack Exchange `questions/tagged/...` tag listing pages (the tool demotes them behind article hits).
 3. **Use `kiwix_suggest` for titles and no-index books.** When the book has no full-text index (`searchCapability: no_index`) or multi-language search is unsupported (`searchCapability: multilang_unsupported`), fall back to `kiwix_suggest` with the book id and a title prefix. It returns candidate titles and canonical `kiwix://<book>/<path>` URIs.
-4. **Read with `kiwix_read`.** Pass the canonical `kiwix://<book>/<path>` URI returned by `kiwix_search` or `kiwix_suggest` to fetch clean Markdown. For long articles, continue with the canonical URI and the `nextOffset` reported by the response rather than re-fetching from the start. If an article redirects, reuse the canonical URI from the output. If a page is binary media, expect an `Unsupported media type` report rather than text.
+4. **Read with `kiwix_read`.** Pass the canonical `kiwix://<book>/<path>` URI returned by `kiwix_search` or `kiwix_suggest` to fetch clean Markdown. For long articles, continue with the canonical URI and the `nextOffset` reported by the response rather than re-fetching from the start. If an article redirects, reuse the canonical URI from the output. Kiwix placeholder links under `home/` (such as `home/not_yet_available`, `home/unavailable_offline`, and `home/external_content...`) are unwrapped by the tool and should not be retried. If a page is binary media, expect an `Unsupported media type` report rather than text.
 
 Keep citations anchored to the canonical `kiwix://<book>/<path>` URIs returned by the tools so the user can trace every answer back to a specific article in a specific book.
 
