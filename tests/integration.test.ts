@@ -716,6 +716,101 @@ describe("kiwix-mcp end-to-end over Streamable HTTP", () => {
     ]);
   });
 
+  it("protects /mcp with KIWIX_MCP_AUTH_KEY while keeping /healthz public", async () => {
+    const authKey = "test-mcp-auth-key";
+    const config: KiwixConfig = {
+      ...makeTestConfig(kiwixMock!.baseUrl, rerankMock!.baseUrl),
+      authKey,
+    };
+    const context = createKiwixServerContext(config);
+    const protectedServer = await startHttpTransport(
+      () => createKiwixMcpServer(context),
+      { host: "127.0.0.1", port: 0, authKey },
+    );
+    let protectedClient: Client | undefined;
+    try {
+      const health = await fetch(protectedServer.healthUrl);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({
+        status: "ok",
+        service: "kiwix-mcp",
+      });
+
+      const unauthorized = await fetch(protectedServer.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: {
+              name: "kiwix-mcp-unauth-integration-test",
+              version: "0.0.0",
+            },
+          },
+        }),
+      });
+      expect(unauthorized.status).toBe(401);
+      expect(unauthorized.headers.get("www-authenticate")).toBe(
+        'Bearer realm="kiwix-mcp"',
+      );
+      expect(await unauthorized.json()).toEqual({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Unauthorized" },
+        id: null,
+      });
+
+      const transport = new StreamableHTTPClientTransport(
+        new URL(protectedServer.url),
+        {
+          requestInit: {
+            headers: { Authorization: `Bearer ${authKey}` },
+          },
+        },
+      );
+      protectedClient = new Client({
+        name: "kiwix-mcp-auth-integration-test",
+        version: "0.0.0",
+      });
+      await protectedClient.connect(transport);
+
+      const result = await protectedClient.callTool({
+        name: "kiwix_books",
+        arguments: { include_shelves: true, limit: 50 },
+      });
+      expect(result.isError === true).toBe(false);
+      const content = Array.isArray(result.content) ? result.content : [];
+      let text = "";
+      for (const item of content) {
+        if (
+          item !== null &&
+          typeof item === "object" &&
+          "type" in item &&
+          item.type === "text" &&
+          "text" in item &&
+          typeof item.text === "string"
+        ) {
+          text = item.text;
+          break;
+        }
+      }
+      expect(text).toContain("Showing 1–5 of 5 books");
+      expect(text).toContain("wiki_en_2025");
+      expect(text).toContain("se_en_2025");
+    } finally {
+      if (protectedClient) {
+        await protectedClient.close().catch(() => undefined);
+      }
+      await protectedServer.close().catch(() => undefined);
+    }
+  });
+
   it("lists books with shelves, shelf filters, and language filters", async () => {
     const all = await callTool("kiwix_books", {
       include_shelves: true,

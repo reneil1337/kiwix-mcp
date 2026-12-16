@@ -107,7 +107,11 @@ async function main(): Promise<void> {
     const context = createKiwixServerContext(config);
     running = await startHttpTransport(
       () => createKiwixMcpServer(context),
-      { host: "127.0.0.1", port: 0 },
+      {
+        host: "127.0.0.1",
+        port: 0,
+        ...(config.authKey !== undefined ? { authKey: config.authKey } : {}),
+      },
     );
 
     const healthResponse = await fetch(running.healthUrl);
@@ -121,7 +125,18 @@ async function main(): Promise<void> {
       version: "0.1.0",
     });
     client = mcpClient;
-    const transport = new StreamableHTTPClientTransport(new URL(running.url));
+    const transport = new StreamableHTTPClientTransport(
+      new URL(running.url),
+      config.authKey !== undefined
+        ? {
+            requestInit: {
+              headers: {
+                Authorization: `Bearer ${config.authKey}`,
+              },
+            },
+          }
+        : undefined,
+    );
     await mcpClient.connect(transport);
 
     const books = await callTool(mcpClient, "kiwix_books", {

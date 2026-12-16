@@ -179,6 +179,166 @@ describe("HTTP transport", () => {
   });
 });
 
+const TEST_AUTH_KEY = "test-mcp-secret";
+
+const MCP_INITIALIZE_REQUEST = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "kiwix-mcp-auth-test-client", version: "0.0.0" },
+  },
+});
+
+describe("HTTP transport authentication", () => {
+  let running: RunningHttpServer | undefined;
+  const clients: Client[] = [];
+
+  beforeEach(async () => {
+    running = await startHttpTransport(createTestServerFactory(), {
+      host: "127.0.0.1",
+      port: 0,
+      authKey: TEST_AUTH_KEY,
+    });
+  });
+
+  afterEach(async () => {
+    while (clients.length > 0) {
+      const activeClient = clients.pop();
+      if (activeClient) {
+        await activeClient.close().catch(() => undefined);
+      }
+    }
+    if (running) {
+      const activeServer = running;
+      running = undefined;
+      await activeServer.close();
+    }
+  });
+
+  async function connectClient(headers: Record<string, string>): Promise<Client> {
+    const transport = new StreamableHTTPClientTransport(new URL(running!.url), {
+      requestInit: { headers },
+    });
+    const connected = new Client({
+      name: "kiwix-mcp-auth-test-client",
+      version: "0.0.0",
+    });
+    await connected.connect(transport);
+    clients.push(connected);
+    return connected;
+  }
+
+  it("GET /healthz still returns 200 without any auth header", async () => {
+    const response = await fetch(running!.healthUrl);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      status: "ok",
+      service: "kiwix-mcp",
+    });
+  });
+
+  it.each(["POST", "GET", "DELETE"] as const)(
+    "%s /mcp without auth returns 401 with Bearer challenge",
+    async (method) => {
+      const response = await fetch(running!.url, {
+        method,
+        headers:
+          method === "POST"
+            ? {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+              }
+            : undefined,
+        body: method === "POST" ? MCP_INITIALIZE_REQUEST : undefined,
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe(
+        'Bearer realm="kiwix-mcp"',
+      );
+      expect(await response.json()).toEqual({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Unauthorized" },
+        id: null,
+      });
+    },
+  );
+
+  it("POST /mcp with a wrong Bearer token returns 401", async () => {
+    const response = await fetch(running!.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: "Bearer wrong-mcp-secret",
+      },
+      body: MCP_INITIALIZE_REQUEST,
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe(
+      'Bearer realm="kiwix-mcp"',
+    );
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Unauthorized" },
+      id: null,
+    });
+  });
+
+  it("POST /mcp with a wrong X-API-Key returns 401", async () => {
+    const response = await fetch(running!.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "x-api-key": "wrong-mcp-secret",
+      },
+      body: MCP_INITIALIZE_REQUEST,
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe(
+      'Bearer realm="kiwix-mcp"',
+    );
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Unauthorized" },
+      id: null,
+    });
+  });
+
+  it("accepts a real MCP client using Authorization: Bearer", async () => {
+    const protectedClient = await connectClient({
+      Authorization: `Bearer ${TEST_AUTH_KEY}`,
+    });
+
+    const toolsResult = await protectedClient.listTools();
+    expect(toolsResult.tools.map((tool) => tool.name)).toContain("ping");
+
+    const callResult = await protectedClient.callTool({
+      name: "ping",
+      arguments: {},
+    });
+    expect(callResult.content).toEqual([{ type: "text", text: "pong" }]);
+  });
+
+  it("accepts a real MCP client using X-API-Key", async () => {
+    const protectedClient = await connectClient({
+      "X-API-Key": TEST_AUTH_KEY,
+    });
+
+    const toolsResult = await protectedClient.listTools();
+    expect(toolsResult.tools.map((tool) => tool.name)).toContain("ping");
+
+    const callResult = await protectedClient.callTool({
+      name: "ping",
+      arguments: {},
+    });
+    expect(callResult.content).toEqual([{ type: "text", text: "pong" }]);
+  });
+});
+
 describe("startTransport", () => {
   it("starts an HTTP transport when configured for http", async () => {
     const handle = await startTransport(createTestServerFactory(), {
@@ -191,6 +351,53 @@ describe("startTransport", () => {
       expect(handle.url).toBeDefined();
       const response = await fetch(handle.url!, { method: "GET" });
       expect(response.status).toBe(405);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("passes authKey through to the HTTP transport", async () => {
+    const handle = await startTransport(createTestServerFactory(), {
+      transport: "http",
+      host: "127.0.0.1",
+      port: 0,
+      authKey: TEST_AUTH_KEY,
+    });
+    try {
+      expect(handle.mode).toBe("http");
+      expect(handle.url).toBeDefined();
+
+      const healthResponse = await fetch(new URL("/healthz", handle.url!));
+      expect(healthResponse.status).toBe(200);
+
+      const unauthenticated = await fetch(handle.url!, { method: "GET" });
+      expect(unauthenticated.status).toBe(401);
+      expect(unauthenticated.headers.get("www-authenticate")).toBe(
+        'Bearer realm="kiwix-mcp"',
+      );
+
+      const transport = new StreamableHTTPClientTransport(
+        new URL(handle.url!),
+        {
+          requestInit: {
+            headers: { Authorization: `Bearer ${TEST_AUTH_KEY}` },
+          },
+        },
+      );
+      const protectedClient = new Client({
+        name: "start-transport-auth-test-client",
+        version: "0.0.0",
+      });
+      try {
+        await protectedClient.connect(transport);
+        const callResult = await protectedClient.callTool({
+          name: "ping",
+          arguments: {},
+        });
+        expect(callResult.content).toEqual([{ type: "text", text: "pong" }]);
+      } finally {
+        await protectedClient.close().catch(() => undefined);
+      }
     } finally {
       await handle.close();
     }

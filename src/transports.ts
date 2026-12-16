@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import * as http from "node:http";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -18,9 +19,44 @@ export interface RunningHttpServer {
 interface HttpTransportOptions {
   host: string;
   port: number;
+  authKey?: string;
   mcpPath?: string;
   healthPath?: string;
   onError?: (err: unknown) => void;
+}
+
+function sha256(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+function extractPresentedAuthKey(req: http.IncomingMessage): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string") {
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    const token = match?.[1]?.trim();
+    if (token !== undefined && token.length > 0) {
+      return token;
+    }
+  }
+
+  const apiKeyHeader = req.headers["x-api-key"];
+  const rawApiKey = Array.isArray(apiKeyHeader) ? apiKeyHeader[0] : apiKeyHeader;
+  if (typeof rawApiKey === "string") {
+    const trimmed = rawApiKey.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+
+  return undefined;
+}
+
+function isRequestAuthorized(req: http.IncomingMessage, expectedDigest: Buffer): boolean {
+  const presented = extractPresentedAuthKey(req);
+  if (presented === undefined) {
+    return false;
+  }
+  return timingSafeEqual(sha256(presented), expectedDigest);
 }
 
 function writeJson(
@@ -87,6 +123,11 @@ export async function startHttpTransport(
 ): Promise<RunningHttpServer> {
   const mcpPath = options.mcpPath ?? "/mcp";
   const healthPath = options.healthPath ?? "/healthz";
+  const normalizedAuthKey = options.authKey?.trim();
+  const expectedAuthDigest =
+    normalizedAuthKey !== undefined && normalizedAuthKey.length > 0
+      ? sha256(normalizedAuthKey)
+      : undefined;
   const reportError = (err: unknown): void => {
     try {
       options.onError?.(err);
@@ -114,6 +155,20 @@ export async function startHttpTransport(
     }
 
     if (pathname === mcpPath) {
+      if (expectedAuthDigest !== undefined && !isRequestAuthorized(req, expectedAuthDigest)) {
+        writeJson(
+          res,
+          401,
+          {
+            jsonrpc: "2.0",
+            error: { code: -32001, message: "Unauthorized" },
+            id: null,
+          },
+          { "WWW-Authenticate": 'Bearer realm="kiwix-mcp"' },
+        );
+        return;
+      }
+
       if (method === "GET" || method === "DELETE") {
         writeJson(
           res,
@@ -270,12 +325,13 @@ export async function startHttpTransport(
 
 export async function startTransport(
   createServer: ServerFactory,
-  config: Pick<KiwixConfig, "transport" | "host" | "port">,
+  config: Pick<KiwixConfig, "transport" | "host" | "port" | "authKey">,
 ): Promise<{ mode: "stdio" | "http"; close(): Promise<void>; url?: string }> {
   if (config.transport === "http") {
     const running = await startHttpTransport(createServer, {
       host: config.host,
       port: config.port,
+      ...(config.authKey !== undefined ? { authKey: config.authKey } : {}),
     });
     return {
       mode: "http",

@@ -19,8 +19,9 @@ export async function main(options?: {
   );
 
   if (handle.mode === "http") {
+    const authStatus = config.authKey !== undefined ? "enabled" : "disabled";
     console.error(
-      `kiwix-mcp started in HTTP mode at ${handle.url ?? `${config.host}:${config.port}`} (kiwix-serve: ${config.baseUrl})`,
+      `kiwix-mcp started in HTTP mode at ${handle.url ?? `${config.host}:${config.port}`} (kiwix-serve: ${config.baseUrl}, auth: ${authStatus})`,
     );
   } else {
     console.error(

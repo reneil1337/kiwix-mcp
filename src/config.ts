@@ -376,6 +376,8 @@ export function loadConfig(options?: {
     parseTransportEnv(getTrimmedEnv(env, "KIWIX_MCP_TRANSPORT")) ??
     "stdio";
 
+  const authKey = getTrimmedEnv(env, "KIWIX_MCP_AUTH_KEY");
+
   const searchDeadlineMs = readOptionalInteger(
     env,
     "KIWIX_SEARCH_DEADLINE_MS",
@@ -492,6 +494,10 @@ export function loadConfig(options?: {
     defaultMaxChars,
     customShelves: Array.from(mergedShelves.values()),
   };
+
+  if (authKey !== undefined) {
+    config.authKey = authKey;
+  }
 
   if (rerank !== undefined) {
     config.rerank = rerank;

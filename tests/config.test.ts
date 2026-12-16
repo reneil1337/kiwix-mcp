@@ -107,6 +107,7 @@ describe("loadConfig defaults", () => {
         KIWIX_MCP_HOST: "   ",
         KIWIX_MCP_PORT: "",
         KIWIX_MCP_TRANSPORT: " ",
+        KIWIX_MCP_AUTH_KEY: "   ",
         KIWIX_RERANK_URL: "",
         KIWIX_RERANK_MODEL: "",
       },
@@ -115,7 +116,31 @@ describe("loadConfig defaults", () => {
     expect(config.host).toBe("127.0.0.1");
     expect(config.port).toBe(8788);
     expect(config.transport).toBe("stdio");
+    expect(config.authKey).toBeUndefined();
     expect(config.rerank).toBeUndefined();
+  });
+
+  it("leaves authKey undefined by default and when KIWIX_MCP_AUTH_KEY is empty or whitespace", () => {
+    expect(loadConfig({ env: { ...BASE_ENV }, argv: [] }).authKey).toBeUndefined();
+
+    for (const value of ["", "   ", "\t\n"]) {
+      const config = loadConfig({
+        env: { ...BASE_ENV, KIWIX_MCP_AUTH_KEY: value },
+        argv: [],
+      });
+      expect(config.authKey).toBeUndefined();
+    }
+  });
+
+  it("trims and populates authKey when KIWIX_MCP_AUTH_KEY is set", () => {
+    const config = loadConfig({
+      env: {
+        ...BASE_ENV,
+        KIWIX_MCP_AUTH_KEY: "  test-mcp-auth-key  ",
+      },
+      argv: [],
+    });
+    expect(config.authKey).toBe("test-mcp-auth-key");
   });
 });
 

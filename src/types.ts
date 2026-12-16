@@ -39,6 +39,8 @@ export interface KiwixConfig {
   host: string;
   port: number;
   transport: TransportMode;
+  /** Optional auth key required on HTTP /mcp requests (Bearer or X-API-Key) */
+  authKey?: string;
   searchDeadlineMs: number;
   perBookTimeoutMs: number;
   searchConcurrency: number;
