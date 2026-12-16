@@ -3,4 +3,6 @@
 !.env.example
 node_modules/
 dist/
+docs/dist/
+docs/.zudoku/
 *.log

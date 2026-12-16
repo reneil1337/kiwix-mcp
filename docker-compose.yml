@@ -1,0 +1,56 @@
+# kiwix-mcp Compose file
+#
+# Standalone mode (external kiwix-serve):
+#   Set KIWIX_BASE_URL in a local .env file (e.g. http://host.docker.internal:7272
+#   for a kiwix-serve running on the Docker host, or http://kiwix-host:7272 on
+#   your LAN), then run:
+#     docker compose up -d
+#
+# Bundled mode (kiwix-serve in this Compose project):
+#   Put your .zim files in ./zims and run:
+#     docker compose --profile with-kiwix up -d
+#   This starts kiwix-serve on the internal network at http://kiwix-serve:8080,
+#   which is also the default KIWIX_BASE_URL below.
+
+services:
+  kiwix-mcp:
+    build: .
+    image: kiwix-mcp:latest
+    restart: unless-stopped
+    ports:
+      - "${KIWIX_MCP_PORT:-8788}:8788"
+    environment:
+      KIWIX_BASE_URL: ${KIWIX_BASE_URL:-http://kiwix-serve:8080}
+      KIWIX_MCP_HOST: 0.0.0.0
+      KIWIX_MCP_PORT: 8788
+      KIWIX_MCP_TRANSPORT: ${KIWIX_MCP_TRANSPORT:-http}
+      KIWIX_SEARCH_DEADLINE_MS: ${KIWIX_SEARCH_DEADLINE_MS:-8000}
+      KIWIX_PER_BOOK_TIMEOUT_MS: ${KIWIX_PER_BOOK_TIMEOUT_MS:-4000}
+      KIWIX_SEARCH_CONCURRENCY: ${KIWIX_SEARCH_CONCURRENCY:-8}
+      KIWIX_CATALOG_TTL_MS: ${KIWIX_CATALOG_TTL_MS:-300000}
+      KIWIX_DEFAULT_MAX_CHARS: ${KIWIX_DEFAULT_MAX_CHARS:-20000}
+      KIWIX_RERANK_URL: ${KIWIX_RERANK_URL:-}
+      KIWIX_RERANK_MODEL: ${KIWIX_RERANK_MODEL:-}
+      KIWIX_RERANK_API_KEY: ${KIWIX_RERANK_API_KEY:-}
+      KIWIX_RERANK_TIMEOUT_MS: ${KIWIX_RERANK_TIMEOUT_MS:-3000}
+      KIWIX_RERANK_TOP_K: ${KIWIX_RERANK_TOP_K:-30}
+      KIWIX_SHELVES: ${KIWIX_SHELVES:-}
+      KIWIX_SHELVES_FILE: ${KIWIX_SHELVES_FILE:-}
+    # Allows reaching a kiwix-serve running on the Docker host via
+    # http://host.docker.internal:<port> on Linux as well.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  kiwix-serve:
+    image: ghcr.io/kiwix/kiwix-serve:latest
+    profiles: ["with-kiwix"]
+    restart: unless-stopped
+    expose:
+      - "8080"
+    volumes:
+      - ./zims:/data:ro
+    # Expand *.zim inside the container and serve every ZIM in /data.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        exec kiwix-serve --port=8080 /data/*.zim
