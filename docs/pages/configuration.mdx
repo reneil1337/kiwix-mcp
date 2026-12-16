@@ -24,6 +24,7 @@ KIWIX_BASE_URL=http://localhost:7272
 | `KIWIX_MCP_HOST` | no | `127.0.0.1` | Non-empty string | Bind address for Streamable HTTP |
 | `KIWIX_MCP_PORT` | no | `8788` | Integer, `1`–`65535` | Port for Streamable HTTP |
 | `KIWIX_MCP_TRANSPORT` | no | `stdio` | `stdio` or `http` (case-insensitive) | Default transport |
+| `KIWIX_MCP_AUTH_KEY` | no | — | Non-empty string (trimmed); blank treated as unset | Optional static auth key protecting `/mcp` in HTTP mode; ignored in stdio mode |
 | `KIWIX_SEARCH_DEADLINE_MS` | no | `8000` | Integer, `>= 1` | Overall deadline for a cross-book search; partial results are returned |
 | `KIWIX_PER_BOOK_TIMEOUT_MS` | no | `min(4000, deadline)` | Integer, `>= 1`; capped at `KIWIX_SEARCH_DEADLINE_MS` | Per-book search timeout |
 | `KIWIX_SEARCH_CONCURRENCY` | no | `8` | Integer, `1`–`64` | Maximum concurrent per-book searches |
@@ -40,6 +41,27 @@ KIWIX_BASE_URL=http://localhost:7272
 All optional integer variables are parsed strictly: values must match an
 integer (optionally signed) and fit within their bounds. Blank or
 whitespace-only optional values are treated as unset.
+
+### HTTP authentication (`KIWIX_MCP_AUTH_KEY`)
+
+`KIWIX_MCP_AUTH_KEY` is optional and applies only to the HTTP transport. When
+set, every method on `/mcp` requires the key in either header:
+
+- `Authorization: Bearer <key>` (primary)
+- `X-API-Key: <key>` (alternative)
+
+The server compares SHA-256 digests of the presented key and the configured
+key with `crypto.timingSafeEqual`, so verification is constant-time and the
+secret is never logged. Failed checks return `401 Unauthorized` with
+`WWW-Authenticate: Bearer realm="kiwix-mcp"` and JSON-RPC error code `-32001`.
+`/healthz` stays open so container liveness probes continue to work. In stdio
+mode the setting is ignored.
+
+```dotenv
+KIWIX_MCP_AUTH_KEY=your-auth-key
+```
+
+See [Transports](/guides/transports) for the full HTTP auth contract.
 
 ## CLI flags and precedence
 
@@ -140,7 +162,7 @@ All fields except the shelf `name` (or object key) are optional. Note that
 - Never commit `.env` or copy real LAN IPs, internal hostnames or API keys
   into documentation, issues or example files.
 - Use generic placeholders in examples: `http://localhost:7272`,
-  `http://localhost:4000/v1`, and `your-rerank-api-key`.
+  `http://localhost:4000/v1`, `your-rerank-api-key`, and `your-auth-key`.
 - Environment variables inherited from the parent process (for example from
   an MCP client's `env` block) take effect as normal; `.env` only fills in
   values not already set.

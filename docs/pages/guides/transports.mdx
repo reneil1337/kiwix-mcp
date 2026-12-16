@@ -12,6 +12,7 @@ description: Run kiwix-mcp over stdio for local agent harnesses or stateless Str
 | Session model | Single long-lived process and server instance | Stateless; fresh `McpServer` per request, no session IDs |
 | Health endpoint | None | `GET` or `HEAD /healthz` |
 | Typical use | Local MCP harnesses, CLI clients | Docker Compose, LAN access, multiple clients |
+| Authentication | None (client owns the process) | Optional static key via `KIWIX_MCP_AUTH_KEY`; `/healthz` stays open |
 
 ## Choosing a transport and configuration precedence
 
@@ -77,13 +78,49 @@ HTTP mode starts a Node `http` server bound to the configured host and port. `PO
 | Other methods on `/healthz` | `405` with `Allow: GET, HEAD`. |
 | Any other path | `404` with `{"error":"Not found"}`. |
 
-All responses are JSON with `content-type: application/json`. The server prints its listening URL to stderr at startup:
+When `KIWIX_MCP_AUTH_KEY` is set, unauthenticated requests to `/mcp` return `401` before the method handling below; `/healthz` is never authenticated.
+
+All responses are JSON with `content-type: application/json`. The server prints its listening URL and auth status to stderr at startup:
 
 ```text
-kiwix-mcp started in HTTP mode at http://0.0.0.0:8788/mcp (kiwix-serve: http://localhost:7272)
+kiwix-mcp started in HTTP mode at http://0.0.0.0:8788/mcp (kiwix-serve: http://localhost:7272, auth: disabled)
 ```
 
-There is no built-in authentication or TLS. Bind to `127.0.0.1` when only local clients connect, or place the server behind a reverse proxy or trusted LAN firewall when exposing it on `0.0.0.0`, as the Docker image does.
+There is no built-in TLS, but optional static authentication is available via `KIWIX_MCP_AUTH_KEY` (see below). Bind to `127.0.0.1` when only local clients connect, or set `KIWIX_MCP_AUTH_KEY` and place the server behind a reverse proxy or trusted LAN firewall when exposing it on `0.0.0.0`, as the Docker image does.
+
+## HTTP Authentication (`KIWIX_MCP_AUTH_KEY`)
+
+`KIWIX_MCP_AUTH_KEY` enables an optional static auth key for HTTP mode. When
+set, it protects **all methods** on `/mcp` (`POST`, `GET`, and `DELETE`); the
+credential check runs before method handling, so unauthorized requests get
+`401` regardless of method.
+
+Clients present the key with either header:
+
+- `Authorization: Bearer <key>` (primary)
+- `X-API-Key: <key>` (alternative)
+
+The server hashes the presented value and the configured key with SHA-256 and
+compares the digests using `crypto.timingSafeEqual`, keeping the check
+constant-time with respect to the secret.
+
+Failed authentication returns:
+
+- HTTP `401 Unauthorized`
+- Header `WWW-Authenticate: Bearer realm="kiwix-mcp"`
+- JSON-RPC error body with code `-32001` (`Unauthorized`)
+
+`/healthz` remains unauthenticated for container liveness probes, including
+the Docker `HEALTHCHECK`. At startup the server logs `auth: enabled` or
+`auth: disabled` to stderr and never logs the secret itself. In stdio mode
+`KIWIX_MCP_AUTH_KEY` is ignored.
+
+```dotenv
+KIWIX_MCP_AUTH_KEY=your-auth-key
+```
+
+See [Configuration](/configuration) for validation details and
+[Deployment](/guides/deployment) for container recommendations.
 
 ## Graceful shutdown
 

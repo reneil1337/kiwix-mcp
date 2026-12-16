@@ -77,6 +77,7 @@ const config: ZudokuConfig = {
         "guides/reranking",
         "guides/transports",
         "guides/deployment",
+        "guides/agent-skill",
         { type: "section", label: "Development" },
         "development/architecture",
       ],

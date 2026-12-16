@@ -116,14 +116,23 @@ Start the server in HTTP mode, then point the client at `/mcp`:
   "mcpServers": {
     "kiwix": {
       "type": "http",
-      "url": "http://127.0.0.1:8788/mcp"
+      "url": "http://127.0.0.1:8788/mcp",
+      "headers": {
+        "Authorization": "Bearer your-auth-key"
+      }
     }
   }
 }
 ```
 
-The transport type name varies slightly between clients (`http` or
-`streamable-http`); the URL stays the same.
+The `headers` block is only needed when `KIWIX_MCP_AUTH_KEY` is set on the
+server; replace `your-auth-key` with that key (`X-API-Key: your-auth-key` is
+also accepted). The transport type name varies slightly between clients
+(`http` or `streamable-http`); the URL stays the same.
+
+> **Tip:** Using an agent harness? Point it at the
+> [Agent Skill guide](/guides/agent-skill) and the bundled
+> `skills/kiwix-mcp/SKILL.md` for ready-made tool workflows.
 
 ## Live smoke test
 
@@ -146,3 +155,5 @@ to `.env` and set `KIWIX_BASE_URL`.
 - [Tools overview](/tools/overview) — what each MCP tool does and its
   arguments.
 - [Deployment](/guides/deployment) — Docker and Compose setups.
+- [Agent Skill guide](/guides/agent-skill) — reusable
+  `skills/kiwix-mcp/SKILL.md` workflows for users and agents.

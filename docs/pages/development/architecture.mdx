@@ -35,7 +35,7 @@ CLI entry point.
 | `src/ambient.d.ts` | 0 - Contracts | Ambient module declaration for `turndown-plugin-gfm`, typing the `gfm`, `tables`, `strikethrough`, `taskListItems`, and `highlightedCodeBlock` plugins used by `article.ts`. |
 | `src/uri.ts` | 1 - Pure utilities | Canonical URI and path handling: `decodeHtmlEntities`, `normalizeArticlePath`, `formatKiwixUri` (`kiwix://<book>/<path>`), `parseKiwixUri`, `resolveArticleTarget` from `uri` or `book` plus `path`, `buildContentUrl`, `extractBookAndPathFromHref`, and `resolveRelativeLink`. Defines `UriError`. Depends only on `types.ts`. |
 | `src/shelves.ts` | 1 - Pure utilities | Built-in shelf definitions (`BUILTIN_SHELVES`), language-code equivalence groups and `normalizeLanguageCode` / `matchesLanguage`, custom shelf merging (`mergeShelves`), shelf membership (`bookMatchesShelf`), resolution (`resolveShelfBooks`), and summaries (`listShelves`). Depends only on `types.ts`. |
-| `src/config.ts` | 1 - Pure utilities | Environment and CLI configuration: `.env` loading via `dotenv`, CLI flags (`--stdio`, `--http`, `--host`, `--port`) overriding environment variables, validation with `ConfigError`, `normalizeRerankUrl` (appends `/rerank` when missing), custom shelf JSON parsing from a file and inline, and `loadConfig`. Depends on `types.ts` and Node filesystem. |
+| `src/config.ts` | 1 - Pure utilities | Environment and CLI configuration: `.env` loading via `dotenv`, CLI flags (`--stdio`, `--http`, `--host`, `--port`) overriding environment variables, validation with `ConfigError`, optional `KIWIX_MCP_AUTH_KEY` parsing (trimmed; ignored in stdio mode), `normalizeRerankUrl` (appends `/rerank` when missing), custom shelf JSON parsing from a file and inline, and `loadConfig`. Depends on `types.ts` and Node filesystem. |
 | `src/ranking.ts` | 1 - Pure utilities | Cross-book result merging: `canonicalHitKey` normalizes book id and decoded path for deduplication, `mergeAndRankHits` assigns reciprocal-rank-fusion scores (default `k = 60`), merges duplicate hits by keeping the best rank, longest snippet, and largest word count, and applies deterministic tie-breakers (title relevance, rank in book, word count, URI). Depends only on `types.ts`. |
 | `src/rerank.ts` | 1 - Pure utilities | Optional cross-encoder reranking: `formatHitForRerank` builds a bounded passage (about 1200 characters) from title, source, and snippet; `rerankHits` posts to an OpenAI-style `/rerank` endpoint with an optional bearer token, accepts `results` or `data` arrays with `relevance_score` or `score`, reorders only the top-K candidates, and falls back to the original order with a `fallbackReason` on configuration, timeout, transport, HTTP, or payload problems. Depends only on `types.ts`. |
 | `src/search-parser.ts` | 1 - Pure utilities | Parses `kiwix-serve`'s server-rendered HTML search page into `SearchHit` values with citation URIs, localized total/range numbers (`parseIntegerWithSeparators`), and metadata. `classifySearchError` maps non-OK responses into stable statuses: `no_index`, `multilang_unsupported`, `not_found`, or `error`. Depends on `types.ts` and `uri.ts`. |
@@ -45,8 +45,8 @@ CLI entry point.
 | `src/suggest.ts` | 2 - Domain I/O | Title suggestions: `parseSuggestPayload` validates and cleans the `/suggest` JSON array, decodes HTML entities in labels and paths, strips markup, deduplicates URIs, reports the `pattern` full-text fallback flag, and applies a limit. `suggestTitles` builds the request URL and handles timeouts and errors with `SuggestError`. Depends on `uri.ts` and `types.ts`. |
 | `src/search.ts` | 2 - Domain I/O | `searchLibrary` orchestrates cross-book search: resolves explicit books or filters via the catalogue, uses a bounded worker pool (`searchConcurrency`), enforces per-book timeouts and an overall `deadlineMs`, probes books live and records capabilities, parses each HTML response, tracks answered/hit/timed-out/skipped/no-index/unsupported/not-found/error books, merges and ranks hits, conditionally reranks, and returns hits plus rich metadata. Defines `SearchError`. Depends on `catalog.ts`, `ranking.ts`, `rerank.ts`, `search-parser.ts`, and `types.ts`. |
 | `src/server.ts` | 3 - MCP surface | `createKiwixServerContext` wires one shared `fetchFn` (default `globalThis.fetch`) and one shared `CatalogCache` into the server context. `createKiwixMcpServer` registers `kiwix_books`, `kiwix_search`, `kiwix_read`, and `kiwix_suggest` on an `McpServer` with Zod input schemas, tool descriptions, read-only annotations, formatter output, and uniform tool error formatting. Depends on `article.ts`, `catalog.ts`, `formatters.ts`, `search.ts`, `suggest.ts`, `types.ts`, `@modelcontextprotocol/sdk`, and `zod`. |
-| `src/transports.ts` | 4 - Entry and transport | Starts the MCP server over stdio (`StdioServerTransport`) or Streamable HTTP (`StreamableHTTPServerTransport` backed by `node:http`). HTTP mode serves stateless `POST /mcp` with a fresh server and transport per request, `GET`/`HEAD /healthz`, JSON 404/405/500 responses, and cleanup on response close. `startTransport` selects the configured mode and returns a uniform close handle. Depends on `types.ts`, `node:http`, and MCP SDK transports. |
-| `src/index.ts` | 4 - Entry and transport | Executable CLI entry point. `main` loads config, creates the shared server context, starts the configured transport, and logs startup to stderr. Direct execution is detected by comparing resolved `process.argv[1]` with the module URL, then `SIGINT`/`SIGTERM` handlers close the server gracefully. Depends on `config.ts`, `server.ts`, `transports.ts`, and Node built-ins. |
+| `src/transports.ts` | 4 - Entry and transport | Starts the MCP server over stdio (`StdioServerTransport`) or Streamable HTTP (`StreamableHTTPServerTransport` backed by `node:http`). HTTP mode serves stateless `POST /mcp` with a fresh server and transport per request, `GET`/`HEAD /healthz`, JSON 404/405/500 responses, and cleanup on response close. When `KIWIX_MCP_AUTH_KEY` is set, all `/mcp` methods require `Authorization: Bearer <key>` or `X-API-Key: <key>`, verified by constant-time SHA-256 digest comparison with `crypto.timingSafeEqual`; failures return `401` with JSON-RPC `-32001` and `WWW-Authenticate: Bearer realm="kiwix-mcp"`, while `/healthz` stays open. `startTransport` selects the configured mode and returns a uniform close handle. Depends on `types.ts`, `node:http`, `node:crypto`, and MCP SDK transports. |
+| `src/index.ts` | 4 - Entry and transport | Executable CLI entry point. `main` loads config, creates the shared server context, starts the configured transport, and logs startup to stderr (including `auth: enabled` or `auth: disabled` in HTTP mode, never the key). Direct execution is detected by comparing resolved `process.argv[1]` with the module URL, then `SIGINT`/`SIGTERM` handlers close the server gracefully. Depends on `config.ts`, `server.ts`, `transports.ts`, and Node built-ins. |
 
 ### Dependency layering
 
@@ -257,15 +257,20 @@ When changing behavior, keep these surfaces in sync:
   reference pages under `docs/pages/tools/` and the tool summary in
   `README.md` and `AGENT.md` must match it.
 - **`src/config.ts` and `.env.example`** define environment variables,
-  defaults, validation rules, CLI flags, rerank settings, and shelf loading
-  order. Update `docs/pages/configuration.mdx`, the reranking and deployment
+  defaults, validation rules, CLI flags, the optional `KIWIX_MCP_AUTH_KEY`,
+  rerank settings, and shelf loading order. Update
+  `docs/pages/configuration.mdx`, the reranking, transports and deployment
   guides, `README.md`, and `AGENT.md` together when adding or changing a
   setting.
 - **`src/transports.ts` and `docs/apis/openapi.yaml`** must agree on HTTP
-  endpoints, methods, status codes, health response shape, and stateless
-  `/mcp` semantics. The OpenAPI file documents the HTTP transport contract,
-  not the MCP tool schemas; tool schemas live in `src/server.ts` and the tools
-  reference pages.
+  endpoints, methods, status codes (including `401` for auth failures), health
+  response shape, and stateless `/mcp` semantics. The OpenAPI file documents
+  the HTTP transport contract, not the MCP tool schemas; tool schemas live in
+  `src/server.ts` and the tools reference pages.
+- **`skills/kiwix-mcp/` (`SKILL.md`)** ships the agent skill that mirrors tool
+  names, transports, and auth guidance from these pages. Keep it in sync with
+  `src/server.ts`, `src/config.ts`, and the
+  [Agent Skill guide](/guides/agent-skill) when tools or configuration change.
 - **`docs/pages/development/architecture.mdx`** (this page) should be updated
   when modules, dependency layers, architectural decisions, test suites, or
   verification commands change.

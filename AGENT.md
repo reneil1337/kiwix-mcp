@@ -28,6 +28,8 @@ Non-goals (do not add these):
   `docs/apis/openapi.yaml`, `docs/zudoku.config.ts`). It has its own
   `package.json`; **never move Zudoku/React dependencies into the root
   `package.json`**.
+- `skills/` — agent onboarding skill (`skills/kiwix-mcp/SKILL.md` plus
+  `skills/kiwix-mcp/references/client-configs.md`).
 - `Dockerfile`, `docker-compose.yml`, `.dockerignore` — container setup
   (standalone and bundled `kiwix-serve` profile).
 - `.env.example` — template for local configuration. `.env` is local-only and
@@ -47,9 +49,12 @@ documented in the same change/PR before committing:
    table, or scripts change.
 4. Update `.env.example` whenever an environment variable is added, renamed, or
    removed.
-5. Keep MDX valid: wrap `<placeholder>` and `{braces}` in backticks or code
+5. Update `skills/kiwix-mcp/SKILL.md` and
+   `skills/kiwix-mcp/references/client-configs.md` whenever connection setup,
+   auth headers, environment variables, or MCP tools change.
+6. Keep MDX valid: wrap `<placeholder>` and `{braces}` in backticks or code
    blocks so JSX parsing never breaks.
-6. Always verify documentation with `npm run docs:build`.
+7. Always verify documentation with `npm run docs:build`.
 
 ## Zero Private Data & Secrets Policy (Critical)
 
@@ -59,6 +64,9 @@ documented in the same change/PR before committing:
   `Dockerfile`, `docker-compose.yml`, commit messages).
 - Always use generic placeholders in docs, examples, and tests:
   `http://localhost:7272`, `http://localhost:4000/v1`, `your-api-key`.
+- `KIWIX_MCP_AUTH_KEY` is a secret: never commit or echo its real value. Keep
+  `/healthz` unauthenticated and use constant-time comparison for `/mcp` auth
+  checks.
 - Before every commit/push:
   - Grep tracked/staged files for private data patterns: `192.168.`, `10.`,
     `172.16.`–`172.31.`, `.local`, `sk-`, `Bearer ` (use placeholders like

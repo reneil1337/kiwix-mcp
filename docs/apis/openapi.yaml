@@ -6,6 +6,8 @@ info:
     HTTP endpoints exposed when running kiwix-mcp with the Streamable HTTP
     transport (`--http` or `KIWIX_MCP_TRANSPORT=http`). The server runs in
     stateless MCP mode on `/mcp` and exposes a liveness endpoint on `/healthz`.
+    Authentication on `/mcp` is optional and is enabled by setting
+    `KIWIX_MCP_AUTH_KEY` on the server.
 servers:
   - url: http://127.0.0.1:8788
     description: Local Streamable HTTP server
@@ -14,7 +16,12 @@ paths:
     get:
       summary: Health check
       operationId: getHealthz
-      description: Returns server liveness status for container health checks and load balancers.
+      description: >
+        Returns server liveness status for container health checks and load
+        balancers. This endpoint is always unauthenticated, even when
+        `KIWIX_MCP_AUTH_KEY` is set, so container and orchestrator health
+        probes can reach it without credentials.
+      security: []
       responses:
         "200":
           description: Server is healthy
@@ -37,7 +44,14 @@ paths:
       description: >
         Accepts MCP JSON-RPC 2.0 requests (such as `initialize`, `tools/list`,
         and `tools/call`) in stateless Streamable HTTP mode. Clients should send
-        `Accept: application/json, text/event-stream`.
+        `Accept: application/json, text/event-stream`. Authentication is optional
+        unless `KIWIX_MCP_AUTH_KEY` is configured on the server; when configured,
+        send the key as a Bearer token (`Authorization: Bearer your-auth-key`) or
+        in the `X-API-Key` header.
+      security:
+        - {}
+        - bearerAuth: []
+        - apiKeyAuth: []
       requestBody:
         required: true
         content:
@@ -100,6 +114,27 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        "401":
+          description: >
+            Unauthorized. Returned when `KIWIX_MCP_AUTH_KEY` is configured on
+            the server and the request does not present a matching Bearer token
+            or `X-API-Key` header.
+          headers:
+            WWW-Authenticate:
+              description: Bearer authentication challenge.
+              schema:
+                type: string
+                example: Bearer realm="kiwix-mcp"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JsonRpcError"
+              example:
+                jsonrpc: "2.0"
+                error:
+                  code: -32001
+                  message: Unauthorized
+                id: null
         "500":
           description: Internal JSON-RPC server error
           content:
@@ -109,8 +144,36 @@ paths:
     get:
       summary: Standalone SSE stream (disabled in stateless mode)
       operationId: getMcp
-      description: Returns 405 Method Not Allowed because kiwix-mcp runs in stateless HTTP mode.
+      description: >
+        Returns 405 Method Not Allowed because kiwix-mcp runs in stateless HTTP
+        mode. When `KIWIX_MCP_AUTH_KEY` is configured, authentication is checked
+        before the method check and missing or invalid credentials return 401.
+      security:
+        - {}
+        - bearerAuth: []
+        - apiKeyAuth: []
       responses:
+        "401":
+          description: >
+            Unauthorized. Returned when `KIWIX_MCP_AUTH_KEY` is configured on
+            the server and the request does not present a matching Bearer token
+            or `X-API-Key` header.
+          headers:
+            WWW-Authenticate:
+              description: Bearer authentication challenge.
+              schema:
+                type: string
+                example: Bearer realm="kiwix-mcp"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JsonRpcError"
+              example:
+                jsonrpc: "2.0"
+                error:
+                  code: -32001
+                  message: Unauthorized
+                id: null
         "405":
           description: Method not allowed in stateless mode
           headers:
@@ -125,8 +188,37 @@ paths:
     delete:
       summary: Session termination (disabled in stateless mode)
       operationId: deleteMcp
-      description: Returns 405 Method Not Allowed because kiwix-mcp does not hold server-side MCP sessions.
+      description: >
+        Returns 405 Method Not Allowed because kiwix-mcp does not hold
+        server-side MCP sessions. When `KIWIX_MCP_AUTH_KEY` is configured,
+        authentication is checked before the method check and missing or invalid
+        credentials return 401.
+      security:
+        - {}
+        - bearerAuth: []
+        - apiKeyAuth: []
       responses:
+        "401":
+          description: >
+            Unauthorized. Returned when `KIWIX_MCP_AUTH_KEY` is configured on
+            the server and the request does not present a matching Bearer token
+            or `X-API-Key` header.
+          headers:
+            WWW-Authenticate:
+              description: Bearer authentication challenge.
+              schema:
+                type: string
+                example: Bearer realm="kiwix-mcp"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JsonRpcError"
+              example:
+                jsonrpc: "2.0"
+                error:
+                  code: -32001
+                  message: Unauthorized
+                id: null
         "405":
           description: Method not allowed in stateless mode
           headers:
@@ -139,6 +231,16 @@ paths:
               schema:
                 $ref: "#/components/schemas/JsonRpcError"
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Optional static auth key configured via KIWIX_MCP_AUTH_KEY.
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Alternative header for the optional KIWIX_MCP_AUTH_KEY.
   schemas:
     JsonRpcError:
       type: object

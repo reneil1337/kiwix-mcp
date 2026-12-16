@@ -16,7 +16,7 @@ The `Dockerfile` uses `node:22-alpine` for both stages:
    - `KIWIX_MCP_PORT=8788`
    - `KIWIX_MCP_TRANSPORT=http`
 3. Installs production dependencies only with `npm ci --omit=dev && npm cache clean --force`, copies `dist` from the builder, and switches to the unprivileged built-in `node` user.
-4. Exposes port `8788` and defines a `HEALTHCHECK` every 30 seconds (5 second timeout, 10 second start period, 3 retries) that fetches `http://127.0.0.1:${KIWIX_MCP_PORT}/healthz` (default `8788`) and exits non-zero on failure.
+4. Exposes port `8788` and defines a `HEALTHCHECK` every 30 seconds (5 second timeout, 10 second start period, 3 retries) that fetches `http://127.0.0.1:${KIWIX_MCP_PORT}/healthz` (default `8788`) and exits non-zero on failure. `/healthz` stays unauthenticated even when `KIWIX_MCP_AUTH_KEY` is set, so the health check keeps working.
 5. Starts with `node dist/index.js --http`.
 
 Build it directly with:
@@ -40,6 +40,7 @@ Example `.env`:
 ```dotenv
 KIWIX_BASE_URL=http://host.docker.internal:7272
 KIWIX_MCP_PORT=8788
+KIWIX_MCP_AUTH_KEY=your-auth-key
 ```
 
 - `http://host.docker.internal:7272` reaches a kiwix-serve running on the Docker host. Compose adds an `extra_hosts` entry mapping `host.docker.internal` to `host-gateway`, so this works on Linux as well as Docker Desktop.
@@ -51,6 +52,7 @@ The service publishes `${KIWIX_MCP_PORT:-8788}:8788`, sets `restart: unless-stop
 | Variable | Compose default |
 | --- | --- |
 | `KIWIX_MCP_TRANSPORT` | `http` |
+| `KIWIX_MCP_AUTH_KEY` | empty (auth disabled) |
 | `KIWIX_SEARCH_DEADLINE_MS` | `8000` |
 | `KIWIX_PER_BOOK_TIMEOUT_MS` | `4000` |
 | `KIWIX_SEARCH_CONCURRENCY` | `8` |
@@ -70,6 +72,28 @@ curl http://localhost:8788/healthz
 ```
 
 MCP clients connect to `http://localhost:8788/mcp`.
+
+## HTTP authentication
+
+Set `KIWIX_MCP_AUTH_KEY` whenever `kiwix-mcp` is exposed over a LAN or behind a
+reverse proxy. Generate a strong random key, for example:
+
+```bash
+openssl rand -hex 32
+```
+
+Then place it in `.env`:
+
+```dotenv
+KIWIX_MCP_AUTH_KEY=your-auth-key
+```
+
+`docker-compose.yml` passes `KIWIX_MCP_AUTH_KEY` from `.env` into the container
+(empty by default, which disables auth). Clients send it as
+`Authorization: Bearer <key>` (or `X-API-Key: <key>`), and unauthenticated
+requests to `/mcp` receive `401`. `/healthz` remains unauthenticated so the
+Docker `HEALTHCHECK` continues to pass. See
+[Transports](/guides/transports) for the full HTTP auth contract.
 
 ## Compose: bundled kiwix-serve
 
@@ -108,7 +132,7 @@ Use `node dist/index.js --stdio` for a local stdio client.
 - **No internet at runtime.** Once built or pulled, `kiwix-mcp` talks only to kiwix-serve and, if enabled, the configured reranker endpoint. ZIM content is served locally.
 - **Preload images for air-gapped hosts.** Build the image and pull `node:22-alpine` and `ghcr.io/kiwix/kiwix-serve:latest` on a connected machine, then transfer with `docker save` and load with `docker load`. `npm ci` during image build needs registry access unless you use a local mirror or cache.
 - **Keep reranking local.** For a fully offline deployment, point `KIWIX_RERANK_URL` at a cross-encoder on the same host or LAN, such as a vLLM or LiteLLM endpoint. From a container, reach a host-run reranker with `http://host.docker.internal:<port>/v1`; `KIWIX_RERANK_API_KEY` is optional.
-- **Network exposure.** The HTTP transport has no authentication and no TLS. Bind to `127.0.0.1` for host-local use, or expose `0.0.0.0` only on a trusted LAN. The container binds `0.0.0.0:8788` so published ports work; firewall the host port or put a reverse proxy in front for shared networks.
+- **Network exposure.** The HTTP transport has no TLS; set `KIWIX_MCP_AUTH_KEY` whenever the port is reachable over a LAN or behind a reverse proxy. Bind to `127.0.0.1` for host-local use, or expose `0.0.0.0` only on a trusted LAN. The container binds `0.0.0.0:8788` so published ports work; firewall the host port or put a reverse proxy in front for shared networks.
 - **ZIM storage.** The bundled profile mounts `./zims` read-only. Make sure the directory contains `.zim` files before starting, and note that kiwix-serve serves all of them over its catalog and article endpoints.
 - **Custom shelves in containers.** Inline shelves work through the `KIWIX_SHELVES` environment variable with no extra mounts. For `KIWIX_SHELVES_FILE`, bind-mount a JSON file into the container and set the variable to that container path.
 

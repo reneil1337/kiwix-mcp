@@ -71,6 +71,31 @@ curl http://127.0.0.1:8788/healthz
 CLI flags `--stdio`, `--http`, `--host <host>` and `--port <port>` override
 `KIWIX_MCP_TRANSPORT`, `KIWIX_MCP_HOST` and `KIWIX_MCP_PORT`.
 
+## Agent Skill
+
+This repository ships an agent skill so coding agents can install, configure
+and use `kiwix-mcp` without extra prompting:
+
+- [`skills/kiwix-mcp/SKILL.md`](skills/kiwix-mcp/SKILL.md) — onboarding and
+  tool-usage workflow for agents.
+- [`skills/kiwix-mcp/references/client-configs.md`](skills/kiwix-mcp/references/client-configs.md)
+  — per-client configuration snippets.
+
+An agent pointed at this repo can read `skills/kiwix-mcp/SKILL.md` directly. It
+asks whether `kiwix-mcp` is already deployed, asks for the server URL and
+optional `KIWIX_MCP_AUTH_KEY`, verifies `/healthz` and `/mcp`, configures the
+user's client and explains effective tool usage.
+
+Install the skill into your agent harness:
+
+```bash
+npx skills add reneil1337/kiwix-mcp
+```
+
+Or copy/symlink `skills/kiwix-mcp/` into the harness's skills directory, for
+example `~/.config/opencode/skills/kiwix-mcp` or
+`~/.claude/skills/kiwix-mcp`.
+
 ## MCP client configuration
 
 ### stdio
@@ -102,14 +127,19 @@ Start the server in HTTP mode, then point the client at `/mcp`:
   "mcpServers": {
     "kiwix": {
       "type": "http",
-      "url": "http://127.0.0.1:8788/mcp"
+      "url": "http://127.0.0.1:8788/mcp",
+      "headers": {
+        "Authorization": "Bearer your-auth-key"
+      }
     }
   }
 }
 ```
 
-The transport type name varies slightly between clients (`http` or
-`streamable-http`); the URL stays the same.
+Include the `headers` block only when `KIWIX_MCP_AUTH_KEY` is configured on the
+server (`X-API-Key: your-auth-key` is also accepted). The transport type name
+varies slightly between clients (`http` or `streamable-http`); the URL stays
+the same.
 
 ## Configuration
 
@@ -128,6 +158,7 @@ sensible default and is optional.
 | `KIWIX_MCP_TRANSPORT` | no | `stdio` | Default transport: `stdio` or `http` |
 | `KIWIX_MCP_HOST` | no | `127.0.0.1` | Bind address for streamable HTTP |
 | `KIWIX_MCP_PORT` | no | `8788` | Port for streamable HTTP |
+| `KIWIX_MCP_AUTH_KEY` | no | — | Optional auth key protecting HTTP `/mcp` requests via `Authorization: Bearer <key>` or `X-API-Key: <key>`; `/healthz` stays open |
 | `KIWIX_SEARCH_DEADLINE_MS` | no | `8000` | Overall deadline for a cross-book search; partial results are returned |
 | `KIWIX_PER_BOOK_TIMEOUT_MS` | no | `min(4000, deadline)` | Per-book search timeout, capped at the search deadline |
 | `KIWIX_SEARCH_CONCURRENCY` | no | `8` | Maximum concurrent per-book searches (1–64) |

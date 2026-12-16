@@ -1,0 +1,91 @@
+---
+title: Agent Skill
+description: Install the bundled kiwix-mcp Agent Skill so an AI coding agent can discover, verify, and wire up a kiwix-mcp deployment automatically.
+---
+
+The repository ships an Agent Skill in `skills/kiwix-mcp/` that teaches an AI coding agent how to install, verify, and connect to `kiwix-mcp`. It contains two files:
+
+- `skills/kiwix-mcp/SKILL.md` — the main skill instructions: onboarding questions, verification steps, and guidance for querying the four MCP tools.
+- `skills/kiwix-mcp/references/client-configs.md` — reference snippets for wiring `kiwix-mcp` into OpenCode, Claude Code, Claude Desktop, and Cursor over stdio or Streamable HTTP.
+
+## Installing the skill
+
+Install it with the `skills` CLI:
+
+```bash
+npx skills add reneil1337/kiwix-mcp
+```
+
+Alternatively, copy or symlink the skill directory into your agent's skills directory.
+
+For OpenCode:
+
+```bash
+mkdir -p ~/.config/opencode/skills
+ln -s /absolute/path/to/kiwix-mcp/skills/kiwix-mcp ~/.config/opencode/skills/kiwix-mcp
+```
+
+For Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s /absolute/path/to/kiwix-mcp/skills/kiwix-mcp ~/.claude/skills/kiwix-mcp
+```
+
+You can also copy the directory instead of symlinking. Restart or reload your agent session after installing the skill so it can discover `SKILL.md`.
+
+## Agent onboarding flow
+
+Once the skill is installed, an agent follows this workflow when the user asks to connect or configure `kiwix-mcp`.
+
+### 1. Check for an existing deployment
+
+The agent first asks whether `kiwix-mcp` is already deployed and reachable. If it is not, the agent points the user to the [Quickstart](/quickstart) or [Deployment](/guides/deployment) guide before attempting to configure any client.
+
+### 2. Collect connection details
+
+The agent asks for:
+
+- The server base URL, for example `http://127.0.0.1:8788` for a local Streamable HTTP server or `https://kiwix-mcp.example.com` for a reverse-proxied deployment.
+- Whether `KIWIX_MCP_AUTH_KEY` is set on the server, and if so, the key value (`your-auth-key` in all examples).
+
+Clients then connect to the MCP endpoint at `<base-url>/mcp`. When authentication is enabled, the key can be sent as either `Authorization: Bearer your-auth-key` or the `X-API-Key: your-auth-key` header.
+
+### 3. Verify the deployment
+
+The agent verifies the deployment before modifying client configuration:
+
+1. **Health check** — request `GET <base-url>/healthz`. This endpoint is always unauthenticated and should return `{"status":"ok","service":"kiwix-mcp"}` with HTTP `200`, even when `KIWIX_MCP_AUTH_KEY` is set.
+2. **MCP endpoint** — send a `POST <base-url>/mcp` JSON-RPC request such as `tools/list` with `Accept: application/json, text/event-stream`. Include the auth header when configured:
+   - without a key, an unauthenticated server returns `200`
+   - with a key configured, a missing or wrong key returns `401` with `WWW-Authenticate: Bearer realm="kiwix-mcp"` and a JSON-RPC error with code `-32001` and message `Unauthorized`
+
+If verification fails, the agent reports the HTTP status and suggests checking the base URL, whether the server is running in HTTP mode, and whether the auth key matches `KIWIX_MCP_AUTH_KEY`.
+
+### 4. Wire up the MCP client
+
+After verification succeeds, the agent follows `references/client-configs.md` to add a server entry for the user's client:
+
+- **OpenCode** — add an MCP server entry in the OpenCode configuration, using either a local `stdio` command or the Streamable HTTP URL.
+- **Claude Code** — add the server with the Claude Code MCP management command or its JSON configuration, using `stdio` or Streamable HTTP.
+- **Claude Desktop** — edit the desktop client's `mcpServers` JSON configuration, using `stdio` for a locally spawned process or the HTTP URL where supported.
+- **Cursor** — add an MCP server under Cursor's MCP settings, using `stdio` or the Streamable HTTP URL.
+
+For HTTP clients, the URL is the verified `<base-url>/mcp` endpoint and the transport type is `http` or `streamable-http` depending on the client. When authentication is enabled, include the auth key in the appropriate header. The agent reminds the user to restart the client and confirm that the `kiwix_books`, `kiwix_search`, `kiwix_read`, and `kiwix_suggest` tools appear.
+
+## Best practices for querying Kiwix
+
+The skill also encodes a recommended tool-use order so agents answer efficiently from an offline ZIM library:
+
+1. **Start with `kiwix_books`.** Discover the available books, their internal book ids, languages, categories, and shelves. Use `query`, `language`, `category`, `shelf`, or `tag` filters to narrow the catalogue instead of guessing book ids. Use `include_shelves: true` to see named collections.
+2. **Search with `kiwix_search`.** Use full-text search when you need body-text matches. Prefer targeting a specific `books` list or a `shelf`/`language` filter to reduce fan-out and stay within the deadline. Keep `limit` small and raise `deadline_ms` only when necessary. If results are partial, note which books timed out rather than assuming nothing exists.
+3. **Use `kiwix_suggest` for titles and no-index books.** When the book has no full-text index (`searchCapability: no_index`) or multi-language search is unsupported (`searchCapability: multilang_unsupported`), fall back to `kiwix_suggest` with the book id and a title prefix. It returns candidate titles and canonical `kiwix://<book>/<path>` URIs.
+4. **Read with `kiwix_read`.** Pass the canonical `kiwix://<book>/<path>` URI returned by `kiwix_search` or `kiwix_suggest` to fetch clean Markdown. For long articles, continue with the canonical URI and the `nextOffset` reported by the response rather than re-fetching from the start. If an article redirects, reuse the canonical URI from the output. If a page is binary media, expect an `Unsupported media type` report rather than text.
+
+Keep citations anchored to the canonical `kiwix://<book>/<path>` URIs returned by the tools so the user can trace every answer back to a specific article in a specific book.
+
+## See also
+
+- [Tools overview](/tools/overview) — summary of all four MCP tools.
+- [Transports](/guides/transports) — stdio vs Streamable HTTP behavior and authentication checks.
+- [HTTP API](/api) — interactive OpenAPI reference including optional authentication schemes.
