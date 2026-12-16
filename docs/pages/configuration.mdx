@@ -1,0 +1,146 @@
+---
+title: Configuration
+description: Complete reference for kiwix-mcp environment variables, defaults, validation rules, CLI flag precedence, reranker URL normalization and .env security notes.
+---
+
+# Configuration
+
+`kiwix-mcp` is configured through environment variables, with a small number
+of CLI flags for transport and bind settings. `.env` is loaded automatically
+when present (via `dotenv`) unless configuration is supplied explicitly in
+code.
+
+The **only required setting** is `KIWIX_BASE_URL`.
+
+```dotenv
+KIWIX_BASE_URL=http://localhost:7272
+```
+
+## Environment variable reference
+
+| Variable | Required | Default | Bounds / Validation | Purpose |
+| --- | --- | --- | --- | --- |
+| `KIWIX_BASE_URL` | yes | — | Valid `http` or `https` URL; trailing slashes stripped | Base URL of the `kiwix-serve` instance |
+| `KIWIX_MCP_HOST` | no | `127.0.0.1` | Non-empty string | Bind address for Streamable HTTP |
+| `KIWIX_MCP_PORT` | no | `8788` | Integer, `1`–`65535` | Port for Streamable HTTP |
+| `KIWIX_MCP_TRANSPORT` | no | `stdio` | `stdio` or `http` (case-insensitive) | Default transport |
+| `KIWIX_SEARCH_DEADLINE_MS` | no | `8000` | Integer, `>= 1` | Overall deadline for a cross-book search; partial results are returned |
+| `KIWIX_PER_BOOK_TIMEOUT_MS` | no | `min(4000, deadline)` | Integer, `>= 1`; capped at `KIWIX_SEARCH_DEADLINE_MS` | Per-book search timeout |
+| `KIWIX_SEARCH_CONCURRENCY` | no | `8` | Integer, `1`–`64` | Maximum concurrent per-book searches |
+| `KIWIX_CATALOG_TTL_MS` | no | `300000` | Integer, `>= 0` (`0` disables caching) | In-memory catalogue cache TTL |
+| `KIWIX_DEFAULT_MAX_CHARS` | no | `20000` | Integer, `>= 1` | Default maximum characters returned by `kiwix_read` |
+| `KIWIX_RERANK_URL` | no | — | `http`/`https` URL; normalized to end in `/rerank` | OpenAI-style reranker base URL or full `/rerank` endpoint |
+| `KIWIX_RERANK_MODEL` | no | — | Must be set together with `KIWIX_RERANK_URL` | Reranker model name |
+| `KIWIX_RERANK_API_KEY` | no | — | Optional string | Bearer token sent to the reranker |
+| `KIWIX_RERANK_TIMEOUT_MS` | no | `3000` | Integer, `>= 1` | Reranker request timeout |
+| `KIWIX_RERANK_TOP_K` | no | `30` | Integer, `>= 1` | Maximum merged results sent to the reranker |
+| `KIWIX_SHELVES` | no | — | JSON array or object mapping shelf names to definitions | Inline custom shelf definitions |
+| `KIWIX_SHELVES_FILE` | no | — | Path to a readable JSON file (same schema as `KIWIX_SHELVES`) | Custom shelf definitions from disk |
+
+All optional integer variables are parsed strictly: values must match an
+integer (optionally signed) and fit within their bounds. Blank or
+whitespace-only optional values are treated as unset.
+
+## CLI flags and precedence
+
+CLI flags override the corresponding environment variables:
+
+| Flag | Overrides | Notes |
+| --- | --- | --- |
+| `--stdio` | `KIWIX_MCP_TRANSPORT` | Sets transport to `stdio` |
+| `--http` | `KIWIX_MCP_TRANSPORT` | Sets transport to `http` |
+| `--host <host>` or `--host=<host>` | `KIWIX_MCP_HOST` | Must be non-empty |
+| `--port <port>` or `--port=<port>` | `KIWIX_MCP_PORT` | Integer `1`–`65535` |
+
+Precedence for transport, host and port is:
+
+1. CLI flag (when present)
+2. Environment variable
+3. Built-in default (`stdio`, `127.0.0.1`, `8788`)
+
+Other settings (`KIWIX_BASE_URL`, search tuning, catalogue, reranker and
+shelves) are environment-only.
+
+## Validation rules (`ConfigError`)
+
+Invalid configuration throws a `ConfigError` at startup; the process logs
+`kiwix-mcp failed to start: <message>` and exits with code `1`. Validation
+covers:
+
+- **`KIWIX_BASE_URL`:** required and non-empty; must parse as a URL with an
+  `http:` or `https:` scheme. Trailing slashes are stripped.
+- **Integers:** must match `^[+-]?\d+$`, be a safe integer and satisfy the
+  documented bounds. For example, `--port abc` or `KIWIX_SEARCH_CONCURRENCY=0`
+  fails immediately.
+- **`KIWIX_MCP_TRANSPORT`:** only `stdio` or `http` (case-insensitive);
+  anything else fails.
+- **Reranker pairing:** `KIWIX_RERANK_URL` and `KIWIX_RERANK_MODEL` must be
+  set together. Setting only one produces a `ConfigError` explaining the
+  missing counterpart. The reranker timeout, top-k and API key settings are
+  only read when reranking is enabled.
+- **Reranker URL:** must be a non-empty `http`/`https` URL (see below).
+- **Shelves:** `KIWIX_SHELVES_FILE` must be readable; both shelf sources must
+  contain valid JSON in the supported schema (array of shelf objects with
+  `name`, or object mapping shelf names to definitions). A non-object shelf,
+  missing/non-string `name`, non-string `description`, or non-string-array
+  `books`, `categories`, `tags`, `namePatterns` or `languages` raises a
+  `ConfigError`.
+
+## Reranker URL normalization
+
+`KIWIX_RERANK_URL` accepts either a base URL or a full endpoint:
+
+```dotenv
+# Both are accepted and normalized to the same endpoint:
+KIWIX_RERANK_URL=http://localhost:4000/v1
+KIWIX_RERANK_URL=http://localhost:4000/v1/rerank
+```
+
+Normalization trims whitespace, validates `http`/`https`, strips trailing
+slashes, and appends `/rerank` unless the path already ends in `/rerank`. With
+the examples above, both become `http://localhost:4000/v1/rerank`. If
+`KIWIX_RERANK_API_KEY` is set, it is sent as a bearer token.
+
+```dotenv
+KIWIX_RERANK_URL=http://localhost:4000/v1
+KIWIX_RERANK_MODEL=your-rerank-model
+KIWIX_RERANK_API_KEY=your-rerank-api-key
+```
+
+When reranking is configured but the endpoint is unreachable, times out, or
+returns an error, `kiwix_search` silently falls back to reciprocal-rank
+ordering and records the fallback reason in its result metadata.
+
+## Named shelves configuration
+
+`KIWIX_SHELVES_FILE` is loaded first, then `KIWIX_SHELVES` is merged over it.
+Shelf names are compared case-insensitively, so inline definitions win on
+conflicts, and custom shelves override built-in shelves of the same name.
+
+```json
+{
+  "homelab": {
+    "description": "Self-hosting and networking documentation",
+    "books": ["archlinux_en_all_maxi"],
+    "categories": ["ifixit"],
+    "tags": ["homelab"],
+    "namePatterns": ["proxmox", "archwiki"],
+    "languages": ["en"]
+  }
+}
+```
+
+All fields except the shelf `name` (or object key) are optional. Note that
+`KIWIX_SHELVES` expects JSON, not a comma-separated list.
+
+## `.env` security notes
+
+- `.env` is git-ignored so local instance URLs, hostnames and API keys never
+  leak into the repository.
+- Never commit `.env` or copy real LAN IPs, internal hostnames or API keys
+  into documentation, issues or example files.
+- Use generic placeholders in examples: `http://localhost:7272`,
+  `http://localhost:4000/v1`, and `your-rerank-api-key`.
+- Environment variables inherited from the parent process (for example from
+  an MCP client's `env` block) take effect as normal; `.env` only fills in
+  values not already set.

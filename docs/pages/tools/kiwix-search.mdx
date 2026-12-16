@@ -1,0 +1,259 @@
+---
+title: "kiwix_search"
+description: "Reference for the kiwix_search MCP tool: parameters, concurrent fan-out, timeouts and partial results, capability caching, error classification, RRF merging, and optional reranking."
+---
+
+`kiwix_search` performs full-text search across one or more Kiwix books. Because
+`kiwix-serve` searches only one book at a time and returns HTML without
+relevance scores, the bridge fans requests out concurrently, bounds latency with
+per-book timeouts and an overall deadline, parses and deduplicates hits, merges
+them with Reciprocal Rank Fusion (RRF), optionally reranks the merged head, and
+returns stable `kiwix://<book>/<path>` citation URIs.
+
+## Parameters
+
+| Parameter | Type | Constraints | Default | Description |
+| --- | --- | --- | --- | --- |
+| `query` | `string` | Required. Minimum length `1`. Trimmed before use. | — | Full-text search pattern sent to each selected book's `/search` endpoint. A whitespace-only query is rejected with `isError: true`. |
+| `books` | `string[]` | Optional. Identifiers trimmed, deduplicated case-insensitively, and resolved by exact id, case-insensitive id, or case-insensitive catalogue name. Empty array is treated as omitted. | Fan out across the filtered catalogue | Explicit book targets. When non-empty, `language`, `category`, and `shelf` are not used for targeting, and every matched book is live-probed even if a runtime capability is already cached. Unknown identifiers are reported in `notFoundBooks`. |
+| `language` | `string` | Optional. ISO 639-1/2/3 and bibliographic alias matching. Ignored when non-empty `books` is supplied. | All languages | Restricts the implicit library-wide fan-out to books matching the language filter. |
+| `category` | `string` | Optional. Case-insensitive exact match. Ignored when non-empty `books` is supplied. | All categories | Restricts the implicit library-wide fan-out to books with the given category. |
+| `shelf` | `string` | Optional. Case-insensitive named shelf lookup. Ignored when non-empty `books` is supplied. Unknown shelf names return `isError: true`. | All books | Restricts the implicit library-wide fan-out to books on the named built-in or custom shelf. |
+| `limit` | `number` (integer) | Optional. Minimum `1`, maximum `100`. | `10` | Maximum number of merged, deduplicated hits returned after optional reranking. Also influences per-book `pageLength`: a single target book requests `max(limit, 15)` results; multiple target books request between `5` and `15` (specifically `min(max(limit, 5), 15)`). |
+| `deadline_ms` | `number` (integer) | Optional. Minimum `100`. | `KIWIX_SEARCH_DEADLINE_MS` (default `8000` ms) | Overall search deadline. The effective deadline is `max(100, deadline_ms)`. When reached, unfinished books are reported as timed out or skipped, and any hits already collected are returned as partial results. |
+| `rerank` | `boolean` | Optional. | Enabled when a reranker is configured and there is more than one merged hit; otherwise RRF | Passing `false` disables reranking for this call (and records `disabled by request` when a reranker is configured). Passing `true` or omitting it allows a configured reranker to run; it does not enable reranking when no reranker is configured. |
+
+## Target selection and catalogue filtering
+
+If non-empty `books` is supplied:
+
+- The tool loads the catalogue (using the shared TTL cache) and resolves each
+  identifier against book `id` (exact, then case-insensitive) or catalogue
+  `name` (case-insensitive).
+- Unknown identifiers are recorded in `notFoundBooks` and skipped.
+- Matched targets are deduplicated by internal book id, and all of them are
+  live-probed, regardless of any cached `no_index` or
+  `multilang_unsupported` capability.
+
+Otherwise, the tool calls the catalogue filter with `language`, `category`, and
+`shelf` (up to 10,000 matching catalogue entries) and builds the target list
+from those books.
+
+## Concurrency-bounded fan-out
+
+Search requests are dispatched through a worker pool of
+`min(KIWIX_SEARCH_CONCURRENCY, probeBooks.length)` workers.
+`KIWIX_SEARCH_CONCURRENCY` defaults to `8` and accepts `1`–`64`. Each worker
+takes the next pending book and processes books sequentially, so at most the
+configured number of HTTP requests are in flight at once.
+
+For each book the bridge sends:
+
+```text
+GET ${baseUrl}/search?content=<book>&pattern=<query>&pageLength=<pageLength>
+```
+
+The HTML response is parsed for its result header and result list. Each parsed
+hit gets the book id, path, title (link text, falling back to the last path
+segment), cleaned snippet, word count when present, `bookTitle`, a 1-based
+`rankInBook`, and a canonical `kiwix://<book>/<path>` URI.
+
+## Timeouts, deadlines, and partial results
+
+- **Per-book timeout:** `min(KIWIX_PER_BOOK_TIMEOUT_MS, deadline_ms)` clamped to
+  at least 100 ms, and further capped at the remaining overall deadline. The
+  configured default for `KIWIX_PER_BOOK_TIMEOUT_MS` is
+  `min(4000, KIWIX_SEARCH_DEADLINE_MS)`. Each request is aborted when either its
+  per-book timeout or the overall deadline fires, and the bridge enforces the
+  abort even if a custom fetch implementation ignores `AbortSignal`.
+- **Overall deadline:** starts when the fan-out begins (after catalogue target
+  resolution), using the effective `deadline_ms`. When it expires, in-flight
+  requests are aborted and recorded as timed out; books not yet started are
+  recorded as skipped due to the deadline.
+- **Partial-result semantics:** the tool call is still successful (`isError`
+  is not set). Metadata marks `partial: true` when any book timed out or was
+  skipped, and includes `deadlineMs`, `durationMs`, `timedOutBooks`, and
+  `skippedDueToDeadlineBooks`. The formatted header adds a
+  `Partial results (deadline <ms> reached)` block listing counts and up to eight
+  sample book ids per category. Hits collected before the deadline are still
+  merged and returned.
+
+Example partial-result output block:
+
+```text
+**Partial results (deadline 5000ms reached)**
+- timed out: 1 (slow_book_id)
+- skipped due to deadline: 2 (other_book_id, third_book_id)
+```
+
+## Live probing and capability caching
+
+Catalogue tags are advisory. In particular, a book tagged `_ftindex:no` is not
+trusted to be unsearchable: unless a runtime capability has already been
+learned for it, it is live-probed on a search. The live server response is
+authoritative.
+
+When `books` is omitted or empty, before probing:
+
+- Books with cached capability `no_index` are added to `noIndexBooks` and
+  skipped.
+- Books with cached capability `multilang_unsupported` are added to
+  `unsupportedBooks` and skipped.
+- Remaining books (cached `searchable` or `unknown`, including any tagged
+  `_ftindex:no`) are probed. Books known to be `searchable` are ordered ahead of
+  unknown books so a tight deadline favors books likely to answer.
+
+After each probe:
+
+- HTTP `200` records capability `searchable` (and updates the cached catalogue
+  entry).
+- Classified `no_index` or `multilang_unsupported` responses record that
+  capability in the shared catalogue cache, so future implicit `kiwix_search`
+  calls skip the book and `kiwix_books` reports the capability on the entry.
+- Explicitly listing a book in `books` bypasses those cached skips and probes
+  it live again; a successful `200` can replace a stale negative capability with
+  `searchable`.
+
+## Per-book error classification
+
+Each target book resolves to one of these statuses or metadata buckets:
+
+| Status | Metadata field | Condition |
+| --- | --- | --- |
+| `ok` | `answeredBooks` (and `hitBooks` when hits are present) | HTTP `200` with a parsed search page. `answeredBooks` counts every book that answered; `hitBooks` counts those with at least one hit. |
+| `no_index` | `noIndexBooks` | Response text matches the full-text-engine-unavailable pattern (`fulltext search engine is not available`, `no fulltext`, or `full-text ... not available`), or the response is HTTP `404` without a more specific classification. Cached as `no_index`. |
+| `multilang_unsupported` | `unsupportedBooks` | Response text matches `different languages would participate`. Cached as `multilang_unsupported`. |
+| `not_found` | `notFoundBooks` | Explicit `books` identifier is not in the catalogue, or the server response text matches `no such book`. Not cached as a capability. |
+| `timeout` | `timedOutBooks` | The per-book timeout fired, the overall deadline aborted the request, or a fetch/body read failed with a timeout/abort error, or while the deadline was aborted. |
+| `skipped_deadline` | `skippedDueToDeadlineBooks` | The book was still queued when the overall deadline was reached and was never requested. |
+| `error` | `errorBooks` | Any other non-200 response or unclassified fetch/body failure. Recorded as `{ book, error }`; the formatted output includes a truncated error message (up to 140 characters). |
+
+For non-200 responses, the bridge extracts readable text from `h1` and `p`
+elements (falling back to the response body) before applying the classification
+patterns. The output reports each bucket separately, for example:
+
+```text
+- no full-text index: book_a — remain reachable via `kiwix_suggest` (titles) and `kiwix_read` (articles).
+- multi-language/unsupported search: book_b
+- unknown book ids: missing_book
+- failed books: book_c (HTTP 500: Internal Server Error)
+```
+
+## Canonical deduplication and Reciprocal Rank Fusion
+
+Every raw hit is keyed by a canonical identity:
+
+```text
+<book lowercased>::<normalized path>
+```
+
+The path normalization strips leading slashes, safely decodes valid
+percent-encoded sequences, strips leading slashes again, and trims trailing
+whitespace. Hits with the same canonical key are merged into one result:
+
+- Their RRF contributions are summed.
+- `rankInBook` keeps the smaller (better) rank.
+- The longer snippet is preferred.
+- A defined `wordCount` is preferred; when both are defined, the larger value
+  is kept.
+- Non-empty `title` and `bookTitle` are filled in if missing.
+
+Each raw hit from a book contributes:
+
+```text
+1 / (k + max(1, rankInBook))
+```
+
+with the RRF constant `k = 60`. Merged results are sorted by descending RRF
+score. Near-equal scores are broken deterministically by:
+
+1. Title relevance to the trimmed query (exact match, prefix match, all query
+   tokens present, some query tokens present, none).
+2. Lower `rankInBook`.
+3. Higher `wordCount` (missing treated as `0`).
+4. Lexicographic `uri`.
+
+Metadata reports `totalRawHits` (all parsed hits before deduplication) and
+`deduplicatedHits` (unique canonical hits after merging). `kiwix_search` slices
+the final ranked list to `limit`; the formatted output shows each hit's
+`rrf: <score>` when it was ordered by RRF (or `rerank: <score>` when a reranker
+scored it).
+
+## Optional cross-encoder reranking
+
+Reranking runs only when all of the following hold:
+
+- A reranker is configured with both `KIWIX_RERANK_URL` and
+  `KIWIX_RERANK_MODEL`.
+- `rerank` is not `false`.
+- There is more than one merged hit to reorder.
+
+When active:
+
+- The top candidates up to `KIWIX_RERANK_TOP_K` (default `30`, at least `1`,
+  capped at the number of merged hits) are sent as a JSON `POST` to the
+  configured `/rerank` endpoint (base URLs get `/rerank` appended
+  automatically). A bearer token from `KIWIX_RERANK_API_KEY` is included when
+  set.
+- Each candidate document is compact text built from title (up to 240 chars),
+  source/book title (up to 200 chars), and snippet, capped at roughly 1200
+  characters total.
+- The request timeout is `KIWIX_RERANK_TIMEOUT_MS` (default `3000` ms).
+- The response is read from a `results` or `data` array of entries containing an
+  `index` and a `relevance_score` or `score`. Valid scored candidates are sorted
+  by descending score and receive `rerankScore`; unscored head candidates keep
+  their relative order after scored candidates, and candidates beyond the head
+  keep their RRF order after the head.
+- Ranking metadata becomes `{ mode: "reranked", rerankModel, rerankCandidates }`
+  and the output header shows `ranking: reranked (<model>, <n> candidates)`.
+
+### RRF fallback
+
+If the reranker is configured but fails in any way — HTTP error, invalid JSON,
+empty or malformed results array, no valid scored entries, timeout, or network
+error — the tool call does not fail. It silently falls back to the RRF-ordered
+hits and records `{ mode: "rrf", rerankFallbackReason, rerankModel, rerankCandidates }`
+in metadata. The output header shows:
+
+```text
+ranking: rrf (reranker fallback: <reason>)
+```
+
+Examples of recorded fallback reasons include `reranker HTTP 500`,
+`reranker returned invalid JSON`, `reranker request timed out`, and
+`disabled by request` (when `rerank: false` is passed while a reranker is
+configured). When no reranker is configured, the ranking line is simply
+`ranking: rrf`.
+
+## Output format
+
+A successful response contains a header, optional metadata lines, and either a
+numbered hit list or `No results found.` with a hint to try `kiwix_suggest`.
+Each hit line shows the title and `kiwix://` URI followed by book title,
+optional word count, RRF or rerank score, and the snippet when present.
+
+Example request:
+
+```json
+{
+  "query": "photosynthesis",
+  "books": ["wikipedia_en_all_maxi", "wiktionary_en_all_nopic"],
+  "limit": 3,
+  "deadline_ms": 5000
+}
+```
+
+Illustrative compact output:
+
+```text
+## Search results for "photosynthesis"
+hits: 1 · duration: 412ms · ranking: rrf
+books: 1/2 answered (1 with hits)
+
+- no full-text index: wiktionary_en_all_nopic — remain reachable via `kiwix_suggest` (titles) and `kiwix_read` (articles).
+
+### Hits
+1. **Photosynthesis** — `kiwix://wikipedia_en_all_maxi/Photosynthesis`
+   book: Wikipedia · 3412 words · rrf: 0.0164
+   Photosynthesis is the process by which green plants and some other organisms convert light energy into chemical energy.
+```

@@ -1,0 +1,131 @@
+---
+title: Deployment
+description: Build and run the container, pair it with an existing or bundled kiwix-serve, and host the Zudoku documentation.
+---
+
+`kiwix-mcp` is a stateless HTTP bridge over one or more kiwix-serve catalogs. The repository ships a multi-stage `Dockerfile` and a `docker-compose.yml` with two modes: standalone (pointing at an existing kiwix-serve) and bundled (kiwix-serve managed in the same Compose project).
+
+## Container image
+
+The `Dockerfile` uses `node:22-alpine` for both stages:
+
+1. **Build stage** — copies `package*.json`, runs `npm ci`, copies `tsconfig.json` and `src`, and runs `npm run build` to compile TypeScript into `dist`.
+2. **Runtime stage** — starts a fresh `node:22-alpine`, sets:
+   - `NODE_ENV=production`
+   - `KIWIX_MCP_HOST=0.0.0.0`
+   - `KIWIX_MCP_PORT=8788`
+   - `KIWIX_MCP_TRANSPORT=http`
+3. Installs production dependencies only with `npm ci --omit=dev && npm cache clean --force`, copies `dist` from the builder, and switches to the unprivileged built-in `node` user.
+4. Exposes port `8788` and defines a `HEALTHCHECK` every 30 seconds (5 second timeout, 10 second start period, 3 retries) that fetches `http://127.0.0.1:${KIWIX_MCP_PORT}/healthz` (default `8788`) and exits non-zero on failure.
+5. Starts with `node dist/index.js --http`.
+
+Build it directly with:
+
+```bash
+docker build -t kiwix-mcp:latest .
+```
+
+Runtime configuration is still supplied through environment variables such as `KIWIX_BASE_URL`, reranker settings, shelf config, and the search tuning variables. `KIWIX_BASE_URL` is always required and has no default in the application itself.
+
+## Compose: standalone with an existing kiwix-serve
+
+Use standalone mode when kiwix-serve already runs on the Docker host or elsewhere on your LAN. Set `KIWIX_BASE_URL` in a local `.env` file or your shell environment, then run:
+
+```bash
+docker compose up -d
+```
+
+Example `.env`:
+
+```dotenv
+KIWIX_BASE_URL=http://host.docker.internal:7272
+KIWIX_MCP_PORT=8788
+```
+
+- `http://host.docker.internal:7272` reaches a kiwix-serve running on the Docker host. Compose adds an `extra_hosts` entry mapping `host.docker.internal` to `host-gateway`, so this works on Linux as well as Docker Desktop.
+- Use the LAN hostname of a separate kiwix-serve for a remote server, for example `http://kiwix-host:7272`, using only hostnames resolvable from inside the container.
+- If you do not override `KIWIX_BASE_URL`, Compose falls back to `http://kiwix-serve:8080`, which only exists when the bundled profile is running.
+
+The service publishes `${KIWIX_MCP_PORT:-8788}:8788`, sets `restart: unless-stopped`, and forwards the main tuning variables with defaults:
+
+| Variable | Compose default |
+| --- | --- |
+| `KIWIX_MCP_TRANSPORT` | `http` |
+| `KIWIX_SEARCH_DEADLINE_MS` | `8000` |
+| `KIWIX_PER_BOOK_TIMEOUT_MS` | `4000` |
+| `KIWIX_SEARCH_CONCURRENCY` | `8` |
+| `KIWIX_CATALOG_TTL_MS` | `300000` |
+| `KIWIX_DEFAULT_MAX_CHARS` | `20000` |
+| `KIWIX_RERANK_URL`, `KIWIX_RERANK_MODEL`, `KIWIX_RERANK_API_KEY` | empty (reranking off) |
+| `KIWIX_RERANK_TIMEOUT_MS` | `3000` |
+| `KIWIX_RERANK_TOP_K` | `30` |
+| `KIWIX_SHELVES`, `KIWIX_SHELVES_FILE` | empty (no custom shelves) |
+
+Note that `KIWIX_SHELVES_FILE`, if used, must refer to a path visible inside the container; add a volume mount for it.
+
+Verify the container is healthy and reachable:
+
+```bash
+curl http://localhost:8788/healthz
+```
+
+MCP clients connect to `http://localhost:8788/mcp`.
+
+## Compose: bundled kiwix-serve
+
+To run kiwix-serve alongside `kiwix-mcp`, put your `.zim` files in `./zims` in the repository directory and start the `with-kiwix` profile:
+
+```bash
+mkdir -p zims
+# copy your .zim files into ./zims
+docker compose --profile with-kiwix up -d
+```
+
+The bundled `kiwix-serve` service:
+
+- uses image `ghcr.io/kiwix/kiwix-serve:latest`
+- is gated behind the `with-kiwix` profile
+- mounts `./zims:/data:ro` read-only
+- exposes port `8080` only on the internal Compose network, not to the host
+- runs `/bin/sh -c 'exec kiwix-serve --port=8080 /data/*.zim'`, serving every ZIM file in `/data`
+
+`kiwix-mcp` reaches it at `http://kiwix-serve:8080`, which is also the Compose default for `KIWIX_BASE_URL`. Because the shell expands `/data/*.zim` at container start, restart the `kiwix-serve` service after adding or removing ZIM files so the glob is re-evaluated. The catalog cache inside `kiwix-mcp` also refreshes after `KIWIX_CATALOG_TTL_MS` (5 minutes by default) or when a tool call passes `refresh: true`.
+
+## Running without Docker
+
+On a host with Node.js 20 or newer:
+
+```bash
+npm ci
+npm run build
+KIWIX_BASE_URL=http://localhost:7272 KIWIX_MCP_TRANSPORT=http KIWIX_MCP_HOST=0.0.0.0 KIWIX_MCP_PORT=8788 node dist/index.js --http
+```
+
+Use `node dist/index.js --stdio` for a local stdio client.
+
+## Air-gapped and LAN notes
+
+- **No internet at runtime.** Once built or pulled, `kiwix-mcp` talks only to kiwix-serve and, if enabled, the configured reranker endpoint. ZIM content is served locally.
+- **Preload images for air-gapped hosts.** Build the image and pull `node:22-alpine` and `ghcr.io/kiwix/kiwix-serve:latest` on a connected machine, then transfer with `docker save` and load with `docker load`. `npm ci` during image build needs registry access unless you use a local mirror or cache.
+- **Keep reranking local.** For a fully offline deployment, point `KIWIX_RERANK_URL` at a cross-encoder on the same host or LAN, such as a vLLM or LiteLLM endpoint. From a container, reach a host-run reranker with `http://host.docker.internal:<port>/v1`; `KIWIX_RERANK_API_KEY` is optional.
+- **Network exposure.** The HTTP transport has no authentication and no TLS. Bind to `127.0.0.1` for host-local use, or expose `0.0.0.0` only on a trusted LAN. The container binds `0.0.0.0:8788` so published ports work; firewall the host port or put a reverse proxy in front for shared networks.
+- **ZIM storage.** The bundled profile mounts `./zims` read-only. Make sure the directory contains `.zim` files before starting, and note that kiwix-serve serves all of them over its catalog and article endpoints.
+- **Custom shelves in containers.** Inline shelves work through the `KIWIX_SHELVES` environment variable with no extra mounts. For `KIWIX_SHELVES_FILE`, bind-mount a JSON file into the container and set the variable to that container path.
+
+## Hosting the Zudoku documentation
+
+The documentation site is a static Zudoku app under `docs/`. Build it from the repository root:
+
+```bash
+npm run docs:install
+npm run docs:build
+```
+
+`npm run docs:build` runs `npm --prefix docs run build` and emits the static site into `docs/dist`. Serve that directory with any static web server (nginx, Caddy, or a simple file server) on your LAN or host. For local development and previews:
+
+```bash
+npm run docs:dev
+npm run docs:preview
+```
+
+Because the output is fully static, it can be hosted in an air-gapped environment alongside `kiwix-mcp` with no external CDN or runtime dependencies.

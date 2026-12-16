@@ -1,0 +1,174 @@
+---
+title: "kiwix_books"
+description: "Reference for the kiwix_books MCP tool: catalogue filtering, pagination, caching, shelf summaries, language matching, and runtime search capability reporting."
+---
+
+`kiwix_books` lists and filters the `kiwix-serve` library catalogue from
+`/catalog/v2/entries`. It returns compact Markdown-like text describing matching
+books, their internal book ids (needed by `kiwix_search`, `kiwix_read`, and
+`kiwix_suggest`), and optional shelf summaries. No parameters are required.
+
+## Parameters
+
+All filters are optional and combine with logical AND. Empty or
+whitespace-only string filters are ignored.
+
+| Parameter | Type | Constraints | Default | Description |
+| --- | --- | --- | --- | --- |
+| `query` | `string` | Optional. Trimmed before matching. | — | Case-insensitive substring match over `id`, `name`, `title`, `description`, `category`, and all tags. |
+| `language` | `string` | Optional. Trimmed; ISO 639-1/2/3 and bibliographic aliases supported. | — | Restricts books to those matching the requested language code (see [Language filtering](#language-filtering)). |
+| `category` | `string` | Optional. Trimmed; matched case-insensitively. | — | Exact match against the book's category (from the catalogue `<category>` field or `_category:` tag fallback). |
+| `shelf` | `string` | Optional. Trimmed; matched case-insensitively against built-in and custom shelf names. | — | Restricts results to books matching the named shelf. An unknown shelf name returns an error (`isError: true`). |
+| `tag` | `string` | Optional. Trimmed; matched case-insensitively. | — | Exact match against any tag on the book (tags are parsed from the semicolon-delimited catalogue tag list). |
+| `books` | `string[]` | Optional. Entries trimmed and matched case-insensitively by book `id` or catalogue `name`. Empty array is ignored. | — | Explicit allow-list of book ids or catalogue names. Matches are deduplicated implicitly by filtering the catalogue. |
+| `limit` | `number` (integer) | Optional. Minimum `1`, maximum `200`. | `50` | Maximum number of books returned after `offset` is applied. |
+| `offset` | `number` (integer) | Optional. Minimum `0`. | `0` | Zero-based index of the first matching book to return. |
+| `refresh` | `boolean` | Optional. | `false` | When `true`, bypasses the in-memory TTL cache and reloads the catalogue from `kiwix-serve`. Concurrent callers still share an in-flight refresh. |
+| `include_shelves` | `boolean` | Optional. | `false` | When `true`, appends summaries (name, book count, description) for all built-in and custom shelves computed from the full catalogue. |
+
+## Catalogue loading and pagination fallback
+
+The bridge loads the catalogue in two stages:
+
+1. It requests `${baseUrl}/catalog/v2/entries?count=-1` with an Atom/XML Accept
+   header and a 10-second request timeout.
+2. It parses the Atom XML entries and deduplicates them by internal book id. The
+   id comes from the entry's `text/html` content link (`/content/<book>/...`),
+   falling back to the entry `<name>` when no content link is usable.
+
+Some `kiwix-serve` deployments ignore `count=-1` or cap the number of entries per
+response. To handle that, when the response includes a numeric `<totalResults>`
+value and the first page contains entries but fewer unique books than
+`totalResults`, the bridge automatically paginates:
+
+- Each fallback request uses
+  `${baseUrl}/catalog/v2/entries?start=<offset>&count=<pageSize>`, where
+  `pageSize` matches the size of the first response and `offset` starts at the
+  number of entries already received.
+- Books are merged by id, keeping the first occurrence.
+- Pagination stops when the expected total is reached, the next page is empty,
+  a page adds no new unique book ids, `offset` reaches `totalResults`, or the
+  hard cap of 100 pages (including the initial response) is reached.
+
+Each book entry captures id, catalogue name, title, summary/description, raw
+language string plus normalized unique lowercase language codes (split on
+commas, semicolons, or whitespace), category, flavour, tags (split on `;`),
+article and media counts, and optional UUID, update time, author, and publisher.
+The `_ftindex:yes` tag sets an advisory `hasFtIndexTag` flag; it is not treated
+as authoritative because catalogue metadata can be stale.
+
+### Category fallback via `_category:` tags
+
+If the catalogue entry has no direct `<category>` text, the parser scans the
+book's tags for the first tag beginning with `_category:` (case-insensitive),
+takes the text after the prefix, trims it, and uses that as the book's category.
+This allows category filtering to work for ZIMs that only encode their category
+as a tag.
+
+### Language filtering
+
+Book language strings and the `language` filter are normalized into lowercase
+equivalence groups covering common ISO 639-1, ISO 639-2/T, ISO 639-2/B
+(bibliographic), and ISO 639-3 codes. For example, `de`, `deu`, and `ger` are
+treated as the same language, as are `fr`/`fra`/`fre`, `zh`/`zho`/`chi`, and
+`he`/`heb`/`iw`.
+
+Region and script variants such as `en-US` or `pt_BR` fall back to their primary
+language subtag (`en`, `pt`) and resolve through the same equivalence table.
+Unknown codes are compared as lowercased codes. A book matches when any of its
+normalized language codes intersects the filter's normalized code set.
+
+## TTL cache and request coalescing
+
+Catalogue responses are cached in memory for 300,000 ms (5 minutes) by default,
+configurable with `KIWIX_CATALOG_TTL_MS` (`0` effectively disables reuse so each
+call reloads). The cache is shared by `kiwix_books`, `kiwix_search` targeting,
+and explicit book resolution.
+
+- A fresh cache entry is returned without contacting `kiwix-serve`.
+- `refresh: true` bypasses a fresh cache entry and reloads the catalogue.
+- Only one refresh runs at a time: concurrent callers, including callers using
+  `refresh: true`, await the same in-flight promise instead of issuing duplicate
+  catalogue requests.
+- Cached results carry an internal ISO timestamp (`cachedAt`) recording when the
+  catalogue was fetched.
+
+## Runtime capability reporting
+
+`kiwix_search` learns per-book search capability at runtime and records it in
+the catalogue cache. `kiwix_books` surfaces the negative capabilities on each
+matching book line:
+
+- `searchCapability: no_index` — the live search probe found no full-text
+  search index for the book.
+- `searchCapability: multilang_unsupported` — the live search probe reported
+  that multi-language search is unsupported for the book.
+
+Internally the capability values are `unknown`, `searchable`, `no_index`, and
+`multilang_unsupported`; `searchable` and `unknown` are not printed in the
+`kiwix_books` output. Learned capabilities persist across catalogue refreshes
+and are merged into book entries, so once a book is reported as `no_index` or
+`multilang_unsupported`, later `kiwix_books` calls report it. Such books remain
+reachable through `kiwix_suggest` (titles) and `kiwix_read` (articles).
+
+## Output format
+
+Successful results are compact text. With matches:
+
+```text
+Showing 1–2 of 2 books
+
+- **Wikipedia** (`wikipedia_en_all_maxi`) — lang: en, category: wikipedia, articles: 6812345
+  Free encyclopedia articles from Wikipedia.
+- **Wikipedia (mini)** (`wikipedia_en_all_mini`) — lang: en, category: wikipedia, articles: 42000
+  Compact selection of Wikipedia articles.
+```
+
+Details:
+
+- The first line reports the 1-based display range (`offset + 1` through
+  `offset + returnedCount`) and the total number of books matching all filters.
+- Each book line shows the normalized title, internal id in backticks, joined
+  languages, category, article count, and — when known — `searchCapability:`
+  for `no_index` or `multilang_unsupported`.
+- Missing languages or category display as `unknown`.
+- Descriptions are whitespace-normalized, truncated to 180 characters with an
+  ellipsis at a word boundary when possible, and omitted if empty.
+- If no books match, the output is `No matching books found.` (pagination
+  metadata still reflects the filtered `total`, `offset`, and `limit`).
+- When `include_shelves: true` and shelves exist, a `### Shelves` section is
+  appended with each shelf's name, book count, and truncated description. Shelf
+  summaries are computed from the full catalogue, not the filtered result set,
+  and include built-in shelves (`encyclopedia`, `reference`, `qa`, `tech`,
+  `books`, `science`, `diy`, `travel`) plus any custom shelves configured via
+  `KIWIX_SHELVES` or `KIWIX_SHELVES_FILE`; custom shelves override built-ins
+  with the same name case-insensitively.
+
+## Example
+
+Request:
+
+```json
+{
+  "category": "wikipedia",
+  "language": "en",
+  "limit": 2,
+  "include_shelves": true
+}
+```
+
+Illustrative compact output:
+
+```text
+Showing 1–2 of 2 books
+
+- **Wikipedia** (`wikipedia_en_all_maxi`) — lang: en, category: wikipedia, articles: 6812345
+  Free encyclopedia articles from Wikipedia.
+- **Wikipedia (mini)** (`wikipedia_en_all_mini`) — lang: en, category: wikipedia, articles: 42000
+  Compact selection of Wikipedia articles.
+
+### Shelves
+
+- **encyclopedia** (2 books) — Wikipedia and Vikidia encyclopedias
+- **reference** (4 books) — General reference works: encyclopedias, dictionaries, wikisource, wikiquote, wikibooks and wikiversity
+```

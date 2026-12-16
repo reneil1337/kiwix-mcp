@@ -1,0 +1,148 @@
+---
+title: Quickstart
+description: Install, build and run kiwix-mcp over stdio or Streamable HTTP, connect an MCP client, and verify the live smoke test.
+---
+
+# Quickstart
+
+Get `kiwix-mcp` running against a `kiwix-serve` instance in a few minutes.
+
+## Prerequisites
+
+- **Node.js 20 or newer** (`>=20.0.0`, as declared in `package.json` engines).
+- **A reachable `kiwix-serve` instance** serving one or more `*.zim`
+  archives. For example, `kiwix-serve` listening at
+  `http://localhost:7272`.
+
+## Install and build
+
+From the repository root:
+
+```bash
+npm install
+npm run build
+```
+
+`npm run build` compiles TypeScript to `dist/`. The package exposes a
+`kiwix-mcp` binary pointing at `./dist/index.js`.
+
+## Configure `.env`
+
+Copy the example file and set the base URL of your `kiwix-serve`:
+
+```bash
+cp .env.example .env
+```
+
+```dotenv
+KIWIX_BASE_URL=http://localhost:7272
+```
+
+`KIWIX_BASE_URL` is the only required setting. Everything else has a sensible
+default — see [Configuration](/configuration) for the full reference.
+
+```bash
+# Example minimal .env
+KIWIX_BASE_URL=http://localhost:7272
+```
+
+## Run over stdio (default transport)
+
+```bash
+npm run start:stdio
+# or, after installing the package:
+kiwix-mcp --stdio
+```
+
+`stdio` is the default transport when neither CLI flags nor
+`KIWIX_MCP_TRANSPORT` say otherwise. The server reads one MCP session from
+stdin and writes responses to stdout, logging startup status to stderr.
+
+## Run over Streamable HTTP
+
+```bash
+npm run start:http
+# or:
+kiwix-mcp --http --host 127.0.0.1 --port 8788
+```
+
+HTTP mode serves:
+
+- MCP endpoint: `http://127.0.0.1:8788/mcp`
+- Health check: `http://127.0.0.1:8788/healthz`
+
+CLI flags `--stdio`, `--http`, `--host` and `--port` override
+`KIWIX_MCP_TRANSPORT`, `KIWIX_MCP_HOST` and `KIWIX_MCP_PORT`.
+
+## Check `/healthz`
+
+With the HTTP server running:
+
+```bash
+curl http://127.0.0.1:8788/healthz
+# {"status":"ok","service":"kiwix-mcp"}
+```
+
+Health checks always return JSON and are passed through verbatim.
+
+## MCP client configuration
+
+### stdio
+
+Point your MCP client at the built entry point (or the installed `kiwix-mcp`
+binary). This shape works for Claude Desktop, OpenCode and other generic
+stdio MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "kiwix": {
+      "command": "node",
+      "args": ["/absolute/path/to/kiwix-mcp/dist/index.js", "--stdio"],
+      "env": {
+        "KIWIX_BASE_URL": "http://localhost:7272"
+      }
+    }
+  }
+}
+```
+
+### Streamable HTTP
+
+Start the server in HTTP mode, then point the client at `/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "kiwix": {
+      "type": "http",
+      "url": "http://127.0.0.1:8788/mcp"
+    }
+  }
+}
+```
+
+The transport type name varies slightly between clients (`http` or
+`streamable-http`); the URL stays the same.
+
+## Live smoke test
+
+`npm run smoke:live` starts an ephemeral local HTTP instance, connects an MCP
+client, and exercises `/healthz`, catalogue listing, search, read and suggest
+against the configured `KIWIX_BASE_URL`. It requires a reachable `kiwix-serve`
+and a configured `.env` (or exported `KIWIX_BASE_URL`):
+
+```bash
+npm run smoke:live
+```
+
+If configuration is missing, the script prints a hint to copy `.env.example`
+to `.env` and set `KIWIX_BASE_URL`.
+
+## Next steps
+
+- [Configuration](/configuration) — environment variables, defaults and
+  validation.
+- [Tools overview](/tools/overview) — what each MCP tool does and its
+  arguments.
+- [Deployment](/guides/deployment) — Docker and Compose setups.

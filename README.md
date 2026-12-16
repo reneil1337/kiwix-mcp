@@ -7,9 +7,6 @@ Point it at one running `kiwix-serve` URL and your agent can search the whole
 offline library, read articles and cite them. No ingestion pipeline, no
 embedding index, no vector database, no state to maintain.
 
-> **Status:** design document. The package layout and implementation are being
-> scaffolded; this file is the contract for what the server should do.
-
 ## Why
 
 Kiwix ZIM archives already ship their own full-text search index. `kiwix-serve`
@@ -37,6 +34,83 @@ MCP client / agent harness
 - **Optional extras stay optional:** reranking, named book shelves and alike
   are configuration, never prerequisites.
 
+## Quick start
+
+Requires Node.js 20 or newer and a reachable `kiwix-serve` instance.
+
+```bash
+npm install
+npm run build
+cp .env.example .env
+# Set KIWIX_BASE_URL in .env, e.g. http://localhost:7272
+```
+
+Run over **stdio** (the default transport):
+
+```bash
+npm run start:stdio
+# or, after installing the package:
+kiwix-mcp --stdio
+```
+
+Run over **streamable HTTP**:
+
+```bash
+npm run start:http
+# or:
+kiwix-mcp --http --host 127.0.0.1 --port 8788
+```
+
+HTTP mode serves the MCP endpoint at `/mcp` and a health check at `/healthz`:
+
+```bash
+curl http://127.0.0.1:8788/healthz
+# {"status":"ok","service":"kiwix-mcp"}
+```
+
+CLI flags `--stdio`, `--http`, `--host <host>` and `--port <port>` override
+`KIWIX_MCP_TRANSPORT`, `KIWIX_MCP_HOST` and `KIWIX_MCP_PORT`.
+
+## MCP client configuration
+
+### stdio
+
+Point your MCP client at the built entry point (or the `kiwix-mcp` binary).
+This shape works for Claude Desktop, OpenCode and other generic stdio MCP
+clients:
+
+```json
+{
+  "mcpServers": {
+    "kiwix": {
+      "command": "node",
+      "args": ["/absolute/path/to/kiwix-mcp/dist/index.js", "--stdio"],
+      "env": {
+        "KIWIX_BASE_URL": "http://localhost:7272"
+      }
+    }
+  }
+}
+```
+
+### Streamable HTTP
+
+Start the server in HTTP mode, then point the client at `/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "kiwix": {
+      "type": "http",
+      "url": "http://127.0.0.1:8788/mcp"
+    }
+  }
+}
+```
+
+The transport type name varies slightly between clients (`http` or
+`streamable-http`); the URL stays the same.
+
 ## Configuration
 
 The only required setting is the base URL of a running `kiwix-serve` instance:
@@ -50,13 +124,22 @@ sensible default and is optional.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `KIWIX_BASE_URL` | yes | — | Base URL of the `kiwix-serve` instance, no trailing slash required |
-| `KIWIX_MCP_HOST` | no | `127.0.0.1` | Bind address for the streamable HTTP transport |
-| `KIWIX_MCP_PORT` | no | `8788` | Port for the streamable HTTP transport |
+| `KIWIX_BASE_URL` | yes | — | Base URL of the `kiwix-serve` instance (`http`/`https`), trailing slash optional |
+| `KIWIX_MCP_TRANSPORT` | no | `stdio` | Default transport: `stdio` or `http` |
+| `KIWIX_MCP_HOST` | no | `127.0.0.1` | Bind address for streamable HTTP |
+| `KIWIX_MCP_PORT` | no | `8788` | Port for streamable HTTP |
 | `KIWIX_SEARCH_DEADLINE_MS` | no | `8000` | Overall deadline for a cross-book search; partial results are returned |
-| `KIWIX_RERANK_URL` | no | — | Optional OpenAI-style `/rerank` endpoint to reorder candidates |
-| `KIWIX_RERANK_MODEL` | no | — | Model name for the optional reranker |
-| `KIWIX_RERANK_API_KEY` | no | — | Bearer token for the optional reranker |
+| `KIWIX_PER_BOOK_TIMEOUT_MS` | no | `min(4000, deadline)` | Per-book search timeout, capped at the search deadline |
+| `KIWIX_SEARCH_CONCURRENCY` | no | `8` | Maximum concurrent per-book searches (1–64) |
+| `KIWIX_CATALOG_TTL_MS` | no | `300000` | Catalogue cache TTL in milliseconds (`0` disables caching) |
+| `KIWIX_DEFAULT_MAX_CHARS` | no | `20000` | Default maximum characters returned by `kiwix_read` |
+| `KIWIX_RERANK_URL` | no | — | OpenAI-style reranker base URL or `/rerank` endpoint |
+| `KIWIX_RERANK_MODEL` | no | — | Reranker model name; required together with `KIWIX_RERANK_URL` |
+| `KIWIX_RERANK_API_KEY` | no | — | Bearer token for the reranker |
+| `KIWIX_RERANK_TIMEOUT_MS` | no | `3000` | Reranker request timeout in milliseconds |
+| `KIWIX_RERANK_TOP_K` | no | `30` | Number of merged results sent to the reranker (at most) |
+| `KIWIX_SHELVES` | no | — | Inline JSON shelf definitions |
+| `KIWIX_SHELVES_FILE` | no | — | Path to a JSON file containing shelf definitions |
 
 `.env` is git-ignored so a local instance URL never leaks into the repository.
 
@@ -67,9 +150,16 @@ stable citation links rather than raw HTML.
 
 ### `kiwix_books`
 
-List or filter the library catalogue (`catalog/v2/entries`): book name, title,
+List or filter the library catalogue (`catalog/v2/entries`): book id, title,
 description, language, category, tags, article count and the internal book id
 used by the other tools. Results are cached in memory.
+
+- `query` (optional): filter by text in the catalogue
+- `books` (optional): explicit list of book ids or catalog names
+- `language` / `category` / `shelf` / `tag` (optional filters)
+- `limit`, `offset` (optional pagination)
+- `refresh` (optional): bypass the catalogue cache
+- `include_shelves` (optional): include built-in and custom shelf summaries
 
 ### `kiwix_search`
 
@@ -77,16 +167,18 @@ Search one or more books for a pattern.
 
 - `query` (required)
 - `books` (optional): explicit list of book ids; when omitted, fan out across
-  the library (optionally filtered by `language`, `category` or a named shelf)
+  the library (optionally filtered by `language`, `category` or `shelf`)
 - `language` / `category` / `shelf` (optional filters)
 - `limit` (default 10)
+- `deadline_ms` (optional): override the overall cross-book search deadline
+- `rerank` (optional): toggle reranking for this search when a reranker is configured
 
 `kiwix-serve` searches one book at a time and returns HTML without relevance
 scores. The bridge fans requests out concurrently, applies a per-book timeout
 and an overall deadline, deduplicates hits and returns what arrived in time
 together with partial-result metadata (which books answered, timed out or have
 no full-text index). Cross-book ordering uses reciprocal rank by default; if a
-reranker is configured, the merged head is reordered by it.
+reranker is configured and enabled, the merged head is reordered by it.
 
 Each hit includes the book id, path, title, snippet, word count and a
 `kiwix://<book>/<path>` citation URI.
@@ -95,8 +187,10 @@ Each hit includes the book id, path, title, snippet, word count and a
 
 Read an article or page from a book.
 
-- `book` + `path`, or a `kiwix://` URI from a search result
-- `max_chars` (optional) and `offset` (optional) for long pages
+- `uri` (optional): a `kiwix://<book>/<path>` URI from a search or suggest result
+- `book` + `path` (alternative to `uri`)
+- `max_chars` (optional; defaults to `KIWIX_DEFAULT_MAX_CHARS`)
+- `offset` (optional): character offset to continue reading long pages
 
 Fetches the page from `/content/<book>/<path>`, strips the Kiwix chrome and
 navigation, converts the body to clean Markdown/text and rewrites internal
@@ -109,6 +203,48 @@ reports unsupported media types clearly instead of returning binary noise.
 
 Title suggestions for a book (`/suggest?content=<book>&term=...`). Useful for
 quick lookups and as a fallback for ZIMs without a full-text index.
+
+- `book` (required)
+- `term` (required)
+- `limit` (optional)
+
+## Named book shelves
+
+Built-in shelves group library books by category, tags and name patterns:
+
+| Shelf | Covers |
+| --- | --- |
+| `encyclopedia` | Wikipedia and Vikidia encyclopedias |
+| `reference` | Encyclopedias, dictionaries, Wikisource, Wikiquote, Wikibooks and Wikiversity |
+| `qa` | Stack Exchange and Q&A sites |
+| `tech` | Programming, computing, Linux and developer documentation |
+| `books` | Gutenberg, LibreTexts, Wikibooks and Wikisource |
+| `science` | Science, math, medicine, PhET and LibreTexts |
+| `diy` | Repair, DIY, survival, gardening and cooking |
+| `travel` | Travel guides |
+
+Custom shelves can be supplied inline with `KIWIX_SHELVES` as JSON, or via
+`KIWIX_SHELVES_FILE` pointing at a JSON file. Both accept a JSON array of shelf
+objects with `name`, or an object mapping shelf names to definitions:
+
+```json
+{
+  "homelab": {
+    "description": "Self-hosting and networking documentation",
+    "books": ["archlinux_en_all_maxi"],
+    "categories": ["ifixit"],
+    "tags": ["homelab"],
+    "namePatterns": ["proxmox", "archwiki"],
+    "languages": ["en"]
+  }
+}
+```
+
+Fields are optional apart from the shelf `name` (or object key). `books`
+matches book ids or catalog names; `categories`, `tags` and `namePatterns`
+match any of their entries; `languages` restricts the shelf to matching books.
+Custom shelves override a built-in shelf with the same name. `KIWIX_SHELVES`
+is merged after `KIWIX_SHELVES_FILE`, so inline definitions win on conflicts.
 
 ## Kiwix-serve behaviour the bridge accounts for
 
@@ -129,11 +265,68 @@ quick lookups and as a fallback for ZIMs without a full-text index.
 ## Optional reranking
 
 Lexical search plus a cross-encoder reranker is a strong, cheap retrieval
-combination without storing any document embeddings. If `KIWIX_RERANK_URL` and
-`KIWIX_RERANK_MODEL` are set, `kiwix_search` sends the merged top candidates to
-the reranker and reorders them. If the endpoint is unset or unreachable, the
-bridge silently falls back to reciprocal-rank ordering and says so in the
-result metadata.
+combination without storing any document embeddings. Set both
+`KIWIX_RERANK_URL` and `KIWIX_RERANK_MODEL` to enable it. Both base URLs like
+`http://localhost:4000/v1` and full endpoints like
+`http://localhost:4000/v1/rerank` are accepted; `/rerank` is appended when
+missing. `KIWIX_RERANK_API_KEY` adds a bearer token if needed.
+
+When enabled, `kiwix_search` sends the merged top candidates (up to
+`KIWIX_RERANK_TOP_K`) to the reranker and reorders them. If the endpoint is
+unset, unreachable, times out or returns an error, the bridge silently falls
+back to reciprocal-rank ordering and records the fallback reason in the result
+metadata.
+
+## Docker & Compose
+
+**Standalone** against an existing `kiwix-serve`: set `KIWIX_BASE_URL` in
+`.env` (use `http://host.docker.internal:7272` when `kiwix-serve` runs on the
+Docker host), then:
+
+```bash
+docker compose up -d
+```
+
+**Bundled** with `kiwix-serve` in the same Compose project: put your `.zim`
+files in `./zims`, then:
+
+```bash
+docker compose --profile with-kiwix up -d
+```
+
+The bundled profile serves your ZIMs inside the Compose network at
+`http://kiwix-serve:8080` and defaults `KIWIX_BASE_URL` to that address.
+`kiwix-mcp` listens on port `8788` (`KIWIX_MCP_PORT` overrides the published
+port).
+
+## Documentation
+
+The full documentation site is built with [Zudoku](https://zudoku.dev/) from
+`docs/` (an isolated package with its own dependencies) and its OpenAPI spec at
+`docs/apis/openapi.yaml`.
+
+```bash
+npm run docs:install  # install docs dependencies (once)
+npm run docs:dev      # local docs dev server
+npm run docs:build    # verify the docs build
+```
+
+See [`AGENT.md`](AGENT.md) for the contributor/agent guide covering
+documentation rules, private-data hygiene, architecture standards and the
+pre-commit verification checklist.
+
+## Development & testing
+
+```bash
+npm run typecheck   # TypeScript checks
+npm test            # unit tests (vitest)
+npm run build       # compile to dist/
+npm run smoke:live  # live smoke test against a running kiwix-serve
+```
+
+`npm run dev:stdio` and `npm run dev:http` run from TypeScript sources with
+`tsx`; `npm run test:watch` runs tests in watch mode. `smoke:live` uses the
+configured `KIWIX_BASE_URL` and needs a reachable `kiwix-serve` instance.
 
 ## Non-goals
 
@@ -142,11 +335,3 @@ result metadata.
 - Embedding generation
 - Replacing `kiwix-serve`
 - Harness-specific integrations
-
-## Roadmap
-
-1. Repository scaffold and package metadata
-2. MCP server with `kiwix_books`, `kiwix_search`, `kiwix_read`, `kiwix_suggest`
-3. Streamable HTTP and stdio transports
-4. Optional reranker hook and named shelf presets
-5. Container image and example compose file

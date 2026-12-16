@@ -1,0 +1,19 @@
+{
+  "name": "kiwix-mcp-docs",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "zudoku dev",
+    "build": "zudoku build",
+    "preview": "zudoku preview"
+  },
+  "dependencies": {
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "zudoku": "^0.94.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,97 @@
+---
+title: Transports
+description: Run kiwix-mcp over stdio for local agent harnesses or stateless Streamable HTTP for network and container deployments.
+---
+
+`kiwix-mcp` supports two transports: **stdio**, the default for local MCP clients that spawn the process, and **Streamable HTTP** in stateless mode, intended for containers, shared LAN deployments, and clients that connect over a URL.
+
+| | `stdio` | Streamable HTTP |
+| --- | --- | --- |
+| Default transport | Yes | No, enable with `--http` or `KIWIX_MCP_TRANSPORT=http` |
+| How clients connect | Spawn the process and speak JSON-RPC over stdin/stdout | `POST` JSON-RPC requests to `http://<host>:<port>/mcp` |
+| Session model | Single long-lived process and server instance | Stateless; fresh `McpServer` per request, no session IDs |
+| Health endpoint | None | `GET` or `HEAD /healthz` |
+| Typical use | Local MCP harnesses, CLI clients | Docker Compose, LAN access, multiple clients |
+
+## Choosing a transport and configuration precedence
+
+The transport is selected with this precedence (highest first):
+
+1. CLI flag: `--http` or `--stdio`
+2. `KIWIX_MCP_TRANSPORT` environment variable (`stdio` or `http`, case-insensitive)
+3. Default: `stdio`
+
+If both `--http` and `--stdio` are passed, the last one wins. Invalid values for `KIWIX_MCP_TRANSPORT` are startup configuration errors.
+
+Host and port use the same precedence:
+
+1. CLI flags `--host <value>` or `--host=<value>` and `--port <value>` or `--port=<value>` (port must be an integer from 1 to 65535)
+2. `KIWIX_MCP_HOST` and `KIWIX_MCP_PORT`
+3. Defaults: host `127.0.0.1`, port `8788`
+
+Host and port matter only in HTTP mode. When started normally, `.env` is loaded with `dotenv` before configuration is read. `KIWIX_BASE_URL` is required in every mode.
+
+```bash
+# stdio (default)
+KIWIX_BASE_URL=http://localhost:7272 node dist/index.js --stdio
+
+# Streamable HTTP on all interfaces, port 8788
+KIWIX_BASE_URL=http://localhost:7272 node dist/index.js --http --host 0.0.0.0 --port 8788
+
+# Or via environment variables
+KIWIX_BASE_URL=http://localhost:7272 KIWIX_MCP_TRANSPORT=http KIWIX_MCP_HOST=0.0.0.0 KIWIX_MCP_PORT=8788 node dist/index.js
+```
+
+## stdio
+
+In stdio mode, one `McpServer` is connected to the SDK's `StdioServerTransport`. The client owns the process lifecycle and exchanges newline-delimited JSON-RPC messages over the child process's stdin and stdout.
+
+### Stdout hygiene
+
+stdout is reserved exclusively for the MCP JSON-RPC protocol. **Never write banners, debug output, or `console.log` messages to stdout** in stdio mode; a single stray line corrupts the protocol stream and clients will fail to initialize or parse responses. Startup and diagnostic logs must go only to stderr, for example:
+
+```text
+kiwix-mcp started in stdio mode (kiwix-serve: http://localhost:7272)
+```
+
+`kiwix-mcp` itself logs its startup message with `console.error`, and fatal startup errors also go to stderr before exiting with status `1`. When developing or embedding the server, keep all diagnostics on stderr.
+
+## Streamable HTTP
+
+HTTP mode starts a Node `http` server bound to the configured host and port. `POST /mcp` uses the MCP SDK's `StreamableHTTPServerTransport` with `sessionIdGenerator: undefined`, making it fully stateless:
+
+- every `POST /mcp` creates a fresh `McpServer` and transport, connects them, handles the request, and cleans both up when the response closes
+- no MCP session IDs are issued or persisted, so clients can be load-balanced or restarted freely and must send complete JSON-RPC requests on each `POST`
+- the expensive state is still shared: a single `CatalogCache` and fetch function are created once in the server context at startup and reused by every per-request `McpServer`. Catalog fetches, TTL caching, in-flight request coalescing, and per-book search capability probes are therefore amortized across all requests instead of repeating per connection
+
+### Endpoints
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /mcp` | Handles a JSON-RPC MCP request through a per-request server. On unexpected failure before headers are sent, returns `500` with a JSON-RPC `-32603` internal error. |
+| `GET /mcp` | `405` with `Allow: POST` and JSON-RPC error `-32000`: `Method not allowed in stateless mode.` |
+| `DELETE /mcp` | Same `405` JSON-RPC response as `GET /mcp`; there is no session to delete. |
+| Other methods on `/mcp` | Same `405` JSON-RPC response with `Allow: POST`. |
+| `GET /healthz` | `200` with `{"status":"ok","service":"kiwix-mcp"}`. |
+| `HEAD /healthz` | `200` with headers and no body. |
+| Other methods on `/healthz` | `405` with `Allow: GET, HEAD`. |
+| Any other path | `404` with `{"error":"Not found"}`. |
+
+All responses are JSON with `content-type: application/json`. The server prints its listening URL to stderr at startup:
+
+```text
+kiwix-mcp started in HTTP mode at http://0.0.0.0:8788/mcp (kiwix-serve: http://localhost:7272)
+```
+
+There is no built-in authentication or TLS. Bind to `127.0.0.1` when only local clients connect, or place the server behind a reverse proxy or trusted LAN firewall when exposing it on `0.0.0.0`, as the Docker image does.
+
+## Graceful shutdown
+
+When run as the CLI entrypoint, `kiwix-mcp` installs one-shot handlers for `SIGINT` and `SIGTERM`:
+
+1. The first signal starts shutdown; a repeat signal is ignored while shutdown is in progress.
+2. In HTTP mode, `close()` calls `closeAllConnections()` and waits for the HTTP server's `close` callback. In stdio mode, the transport and server are closed (close errors are ignored).
+3. Shutdown errors are logged to stderr as `kiwix-mcp shutdown error: ...`.
+4. The process exits with status `0` once cleanup finishes.
+
+This makes `docker stop`, `Ctrl+C`, and supervisor restarts clean without leaving sockets open. If startup fails (missing `KIWIX_BASE_URL`, invalid config, port already in use, or an unknown shelf configuration), the error is logged to stderr and the process exits with status `1`.

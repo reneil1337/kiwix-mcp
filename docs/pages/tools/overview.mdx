@@ -1,0 +1,132 @@
+---
+title: "MCP Tools Overview"
+description: "The four read-only kiwix-mcp tools, their MCP annotations, the kiwix:// citation URI contract, the recommended agent workflow, and uniform error handling."
+---
+
+`kiwix-mcp` exposes four read-only MCP tools for working with a configured
+`kiwix-serve` library: catalogue discovery, full-text search, article reading,
+and title suggestions. Every tool returns compact text content and stable
+`kiwix://<book>/<path>` citation URIs rather than raw HTML.
+
+## Tool summary
+
+| Tool | Purpose | Key parameters | Returns |
+| --- | --- | --- | --- |
+| [`kiwix_books`](/tools/kiwix-books) | List or filter the library catalogue and optional shelf summaries | None required. Optional: `query`, `language`, `category`, `shelf`, `tag`, `books`, `limit`, `offset`, `refresh`, `include_shelves` | Paginated book entries with id, title, description, languages, category, article count, learned search capability, optional shelves |
+| [`kiwix_search`](/tools/kiwix-search) | Full-text search across one or more books with bounded fan-out and merged ranking | Required: `query`. Optional: `books`, `language`, `category`, `shelf`, `limit`, `deadline_ms`, `rerank` | Ranked hits with title, snippet, word count, book, score, and `kiwix://` URI; per-book outcome metadata |
+| [`kiwix_read`](/tools/kiwix-read) | Read an article or page as clean Markdown/text with pagination | `uri`, or `book` with optional `path`. Optional: `max_chars`, `offset` | Title, canonical URI, character range, paginated content, and rewritten `kiwix://` links |
+| [`kiwix_suggest`](/tools/kiwix-suggest) | Title autocomplete suggestions for one book | Required: `book`, `term`. Optional: `limit` | Suggestions with title, path, and `kiwix://` URI; full-text fallback flag |
+
+## MCP annotations
+
+All four tools declare the same MCP annotations:
+
+| Tool | `readOnlyHint` | `idempotentHint` | `openWorldHint` |
+| --- | --- | --- | --- |
+| `kiwix_books` | `true` | `true` | `false` |
+| `kiwix_search` | `true` | `true` | `false` |
+| `kiwix_read` | `true` | `true` | `false` |
+| `kiwix_suggest` | `true` | `true` | `false` |
+
+In the MCP tool definition this is:
+
+```json
+{
+  "readOnlyHint": true,
+  "idempotentHint": true,
+  "openWorldHint": false
+}
+```
+
+- `readOnlyHint: true`: none of the tools mutate the ZIM library, `kiwix-serve`
+  state, or external content.
+- `idempotentHint: true`: repeating a request is safe; the only state kept by
+  the bridge is an in-memory catalogue cache and runtime search-capability
+  cache.
+- `openWorldHint: false`: tools operate against the configured `kiwix-serve`
+  library (plus the optional configured reranker), not the open internet.
+
+## Citation URI contract
+
+Search hits, title suggestions, and article results all identify content with a
+canonical URI of the form `kiwix://<book>/<path>`:
+
+| Part | Meaning |
+| --- | --- |
+| `kiwix://` | Fixed scheme for content inside the configured Kiwix library |
+| `<book>` | Internal `kiwix-serve` content id from the catalogue (`book.id`, extracted from `/content/<id>` links), not the display title |
+| `<path>` | Book-relative article path, normalized and percent-decoded |
+
+URI rules enforced by the bridge:
+
+- `<book>` must be non-empty and must not contain whitespace, `/`, `?`, or `#`.
+- `<path>` has leading and redundant slashes removed, `.` and `..` segments
+  normalized, and `..` escaping above the book root rejected as an error.
+- Percent-encoded sequences are safely decoded, then reserved characters in the
+  canonical URI are escaped (`#` becomes `%23`, `?` becomes `%3F`, and `%`
+  before a hex pair becomes `%25`). A `#fragment` may be preserved as part of
+  the citation URI; fetching uses the book and path components.
+- `kiwix_search` hits and `kiwix_suggest` items always include a `uri` field.
+  Pass that URI directly to `kiwix_read`, or pass `book` and `path` separately.
+  If both `uri` and `book` are supplied, the book ids must match or the call
+  fails.
+- Internal links in Markdown returned by `kiwix_read` are rewritten to
+  `kiwix://` URIs. Root-relative `/content/<book>/<path>` links and relative
+  article links are resolved into citations; external links stay as normal URLs.
+- Agents should cite the exact `uri` strings returned by the tools rather than
+  constructing book ids or paths by hand.
+
+## Typical agent workflow
+
+1. **Discover** available books with `kiwix_books`. Use `query`, `language`,
+   `category`, `shelf`, or `tag` to narrow the catalogue, and
+   `include_shelves: true` to see what shelves are available. Note the internal
+   book `id` values used by the other tools.
+2. **Search or suggest**:
+   - Use `kiwix_search` for full-text lookup across one book, a filtered subset,
+     or the whole library. Inspect the per-book metadata for books with no
+     full-text index or partial results.
+   - Use `kiwix_suggest` for quick title lookup inside a specific book, or as a
+     fallback for books reported as `no_index` (which remain readable and
+     suggestable).
+3. **Read** the chosen hit or suggestion with `kiwix_read`, passing its
+   `kiwix://` URI. If the response is truncated, call `kiwix_read` again with
+   the returned `nextOffset` (or an explicit `offset`) to continue.
+4. **Follow links**: `kiwix_read` converts in-article links into `kiwix://`
+   URIs. Pass those URIs back to `kiwix_read` to traverse related articles
+   while staying entirely inside the tool surface and preserving stable
+   citations.
+
+## Error handling
+
+Every tool handler wraps operational failures in the same MCP error envelope:
+
+```json
+{
+  "isError": true,
+  "content": [
+    {
+      "type": "text",
+      "text": "Error: <message>"
+    }
+  ]
+}
+```
+
+Typical causes include an invalid or root-escaping `kiwix://` URI, a missing
+`uri`/`book` target, a URI/book mismatch, an unknown shelf name, a failed
+catalogue fetch or timeout, an HTTP error from `kiwix-serve`, or a failed
+`kiwix_suggest` request. Argument schema violations (for example a `limit`
+outside the allowed range) are rejected during input validation before the
+handler runs.
+
+Not every failure is a tool error:
+
+- `kiwix_search` returns a successful response with `isError` unset even when
+  individual books have `no_index`, `multilang_unsupported`, `not_found`,
+  `timeout`, `skipped_deadline`, or `error` outcomes. Those outcomes are
+  reported in the metadata and output header, and any hits collected before the
+  deadline are still returned as partial results.
+- `kiwix_read` returns a successful structured result for non-HTML binary media
+  types (such as PDFs, images, audio, video, or other binary payloads) with an
+  `Unsupported media type` report instead of treating them as a tool error.

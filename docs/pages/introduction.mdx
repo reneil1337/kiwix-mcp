@@ -1,0 +1,94 @@
+---
+title: Introduction
+description: What kiwix-mcp is, why it avoids vector stores and ingestion pipelines, and how it bridges an offline Kiwix ZIM library to any MCP-capable agent.
+---
+
+# Introduction
+
+`kiwix-mcp` is a lightweight [Model Context Protocol](https://modelcontextprotocol.io)
+(MCP) bridge that exposes a running
+[`kiwix-serve`](https://wiki.kiwix.org/wiki/Kiwix-serve) instance to any
+MCP-capable agent harness. Point it at one `kiwix-serve` URL and your agent can
+list books, search the library, read articles and produce stable citations.
+
+## Why no vector store?
+
+Kiwix ZIM archives already ship their own full-text search index. `kiwix-serve`
+exposes that index, the article content and the library catalogue over plain
+HTTP. An agent does not need a second copy of the corpus in a vector database
+to use it — it needs tools to query and read what is already there.
+
+`kiwix-mcp` intentionally has **no ingestion pipeline, no embedding index, no
+vector store and no state to maintain**. It queries `kiwix-serve` live on every
+request and converts the results into compact, agent-friendly output.
+
+## Architecture
+
+```text
+MCP client / agent harness
+          │  MCP (stdio or streamable HTTP)
+          ▼
+      kiwix-mcp
+          │  HTTP
+          ▼
+      kiwix-serve  ──▶  *.zim library
+```
+
+The bridge is stateless apart from a short-lived in-memory catalogue cache.
+Everything else — book search, suggestions and article content — is fetched
+from `kiwix-serve` on demand.
+
+## Core design principles
+
+- **Stateless:** the only runtime state is an in-memory catalogue cache
+  (configurable TTL, or disabled with `0`).
+- **Local-first:** works on a LAN, in an air-gapped network, or against a
+  `kiwix-serve` running on the same machine. No external services are
+  required.
+- **Harness-agnostic:** speaks standard MCP over `stdio` or Streamable HTTP.
+  No harness-specific code or SDKs.
+- **Bounded latency:** cross-book search fans out concurrently with a
+  per-book timeout, an overall deadline and a concurrency cap, returning
+  partial results rather than waiting on slow or broken books.
+- **Optional extras stay optional:** reranking, named book shelves and
+  transport overrides are configuration — never prerequisites.
+  The single required setting is `KIWIX_BASE_URL`.
+- **One external dependency:** a reachable `kiwix-serve` instance.
+
+## `kiwix-serve` behaviours handled
+
+`kiwix-serve` is a great offline server, but its HTTP surface has quirks. The
+bridge accounts for all of them:
+
+- **Per-book HTML search:** `kiwix-serve` has no cross-book search endpoint and
+  its search endpoint returns server-rendered HTML, not JSON. `kiwix-mcp` fans
+  out requests per book concurrently, parses titles and snippets from the HTML,
+  deduplicates hits and merges them (reciprocal rank by default, optional
+  cross-encoder rerank of the merged head).
+- **Stale `_ftindex:no` metadata:** some catalogue entries claim a book has no
+  full-text index when it actually does (or vice versa). The bridge probes the
+  live server rather than trusting catalogue tags alone, and reports books
+  that reject `/search` as having no full-text index so they remain reachable
+  via `kiwix_suggest` and `kiwix_read`.
+- **Multi-language book 400 quirks:** certain multi-language ZIMs reject
+  search parameters with HTTP 400. The bridge treats these as per-book
+  failures rather than aborting the whole cross-book search.
+- **Redirects:** article paths and internal links can redirect. Content
+  fetching follows redirects transparently and rewrites internal links to
+  `kiwix://` URIs so follow-up reads stay inside the tool surface.
+- **HTML entities in `/suggest`:** suggestion responses contain HTML-escaped
+  titles. The bridge decodes entities so agents receive plain text.
+- **Site chrome and complex infobox tables:** article pages include Kiwix
+  navigation chrome and dense wiki markup (infobox tables, navboxes). The
+  reader strips the chrome, extracts the readable body, and converts it to
+  clean Markdown/text with GFM table support where possible.
+
+## Next steps
+
+- [Quickstart](/quickstart) — install, build, run over stdio or HTTP, and
+  connect an MCP client.
+- [Tools overview](/tools/overview) — the `kiwix_books`, `kiwix_search`,
+  `kiwix_read` and `kiwix_suggest` verbs.
+- [Configuration](/configuration) — every environment variable, defaults,
+  validation and CLI precedence.
+- [Deployment](/guides/deployment) — Docker, Compose and network placement.

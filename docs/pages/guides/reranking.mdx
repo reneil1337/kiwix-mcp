@@ -1,0 +1,157 @@
+---
+title: Reranking
+description: Improve search relevance by adding an optional cross-encoder reranker on top of lexical ZIM search and RRF merging.
+---
+
+kiwix-serve gives each ZIM book its own fast full-text index. `kiwix-mcp` fans a query out across the target books, merges per-book hits with Reciprocal Rank Fusion (RRF), and returns stable `kiwix://` citations. That works with zero vector store, no embeddings, and no external service beyond kiwix-serve.
+
+The limitation of lexical search is precision at the top of the result list: a keyword match can outrank the passage that actually answers the question, especially across books with different scoring scales. An optional **cross-encoder reranker** fixes this by reading the query and each candidate passage together and assigning a relevance score. It needs no index or vector database, only a single HTTP call per search over the top candidates. Run a hosted or LiteLLM endpoint, or a local cross-encoder on your LAN, and relevance improves while the local-first architecture stays intact.
+
+Reranking is off unless both `KIWIX_RERANK_URL` and `KIWIX_RERANK_MODEL` are configured.
+
+## Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `KIWIX_RERANK_URL` | unset | Base URL or full rerank endpoint. Must be `http` or `https`; must be set together with `KIWIX_RERANK_MODEL`. |
+| `KIWIX_RERANK_MODEL` | unset | Model name sent in the request body. Required when `KIWIX_RERANK_URL` is set. |
+| `KIWIX_RERANK_API_KEY` | unset | Optional bearer token. When non-empty, sent as `Authorization: Bearer <key>`. Omitted otherwise. |
+| `KIWIX_RERANK_TIMEOUT_MS` | `3000` | Per-search reranker timeout in milliseconds (integer, at least `1`). |
+| `KIWIX_RERANK_TOP_K` | `30` | Maximum number of leading RRF hits sent to the reranker as candidates (integer, at least `1`). |
+
+Setting only one of `KIWIX_RERANK_URL` or `KIWIX_RERANK_MODEL` is a startup configuration error. Empty or whitespace-only values are treated as unset, which is why the Compose file can pass empty strings safely.
+
+### URL normalization
+
+`KIWIX_RERANK_URL` is normalized at startup:
+
+- trailing slashes are stripped
+- if the path does not already end in `/rerank`, `/rerank` is appended
+- the result must use `http` or `https`
+
+So `http://localhost:4000/v1` becomes `http://localhost:4000/v1/rerank`, while `http://localhost:4000/v1/rerank/` also normalizes to `http://localhost:4000/v1/rerank`.
+
+## How a search reranks
+
+1. Target books are searched concurrently with bounded per-book and overall deadlines.
+2. Hits are deduplicated and merged into an RRF ranking.
+3. If reranking is configured and the merged list has more than one hit, the first `KIWIX_RERANK_TOP_K` hits become the candidate head and the rest become the tail.
+4. The candidate head is sent to the reranker. Scored candidates are reordered by descending relevance score (ties keep original candidate index order), and any candidates the reranker omitted are appended in their original order. The tail follows unchanged.
+5. Each reordered hit keeps its `rerankScore`, and the search metadata records `ranking.mode` as `reranked` with the model name and candidate count.
+
+If there is only one hit, the reranker is not called.
+
+## Request and response contract
+
+`kiwix-mcp` sends one `POST` request to the normalized URL with `content-type: application/json`:
+
+```json
+{
+  "model": "your-rerank-model",
+  "query": "how does a transistor amplify",
+  "documents": [
+    "Title: Transistor\nSource: Wikipedia English\nA transistor is a semiconductor device used to amplify or switch electronic signals...",
+    "Title: Vacuum tube\nSource: Electronics\n..."
+  ],
+  "top_n": 2
+}
+```
+
+`top_n` is always the number of candidate documents in the head. An `Authorization: Bearer ...` header is added only when `KIWIX_RERANK_API_KEY` is non-empty.
+
+The response may use either a `results` array or a `data` array:
+
+```json
+{
+  "results": [
+    { "index": 0, "relevance_score": 0.93 },
+    { "index": 1, "relevance_score": 0.12 }
+  ]
+}
+```
+
+Each entry must provide a numeric `relevance_score` (or a fallback `score`) and an integer `index` within the candidate range. Invalid indexes, non-numeric or non-finite scores, and out-of-range entries are ignored; duplicate indexes keep the first valid occurrence. Results are sorted by descending score, with `index` as a deterministic tiebreaker.
+
+### Candidate passage formatting
+
+Each candidate is compacted into one string capped at about 1200 characters so oversized snippets never blow the reranker's context window:
+
+- `Title: <title>` from the hit title, trimmed and truncated to at most 240 characters
+- `Source: <bookTitle>` from the hit's `bookTitle` (falling back to `book`) truncated to at most 200 characters
+- the trimmed `snippet` is truncated to fit the remaining budget, with a trailing `…` when cut
+
+Missing titles or sources omit their header lines. If there is no snippet, only the header is sent. The passage header and snippet are separated by a newline.
+
+## Per-call opt-out
+
+Skip the reranker for a single search by passing `rerank: false` to `kiwix_search`:
+
+```json
+{
+  "tool": "kiwix_search",
+  "arguments": {
+    "query": "transistor history",
+    "shelf": "tech",
+    "rerank": false
+  }
+}
+```
+
+The search still uses RRF merging. When a reranker is configured, search metadata reports ranking mode `rrf` with fallback reason `disabled by request`.
+
+## Silent fallback to RRF
+
+Reranking is best-effort and never fails a search. If the reranker is not configured, the HTTP response is non-2xx, the JSON is invalid, the results array is empty or malformed, no entries are valid, the request times out or aborts, or a network error occurs, `kiwix-mcp` returns the original RRF ordering unchanged and sets metadata ranking mode `rrf` with a `rerankFallbackReason` such as:
+
+- `reranker HTTP 503`
+- `reranker request timed out`
+- `reranker returned invalid JSON`
+- `reranker returned an empty or malformed results array`
+- `reranker returned no valid result entries`
+
+The formatted search output surfaces this as `ranking: rrf (reranker fallback: ...)`, so agents can tell relevance was not reranked.
+
+## Examples
+
+### LiteLLM or an OpenAI-compatible gateway
+
+LiteLLM exposes a rerank API at `/v1/rerank` and can proxy hosted rerankers or local models behind one OpenAI-style endpoint. Point `KIWIX_RERANK_URL` at the `/v1` base (or directly at `/v1/rerank`) and set `KIWIX_RERANK_MODEL` to the model or alias configured in LiteLLM:
+
+```bash
+export KIWIX_RERANK_URL=http://localhost:4000/v1
+export KIWIX_RERANK_MODEL=your-rerank-model
+export KIWIX_RERANK_API_KEY=your-api-key
+```
+
+The normalized request URL is `http://localhost:4000/v1/rerank`. Use the same shape for any OpenAI-compatible gateway that implements `/rerank`, with a placeholder key such as `your-api-key`. Leave `KIWIX_RERANK_API_KEY` unset when the gateway requires no authentication.
+
+### Local cross-encoder via vLLM or LiteLLM
+
+Local cross-encoders keep the whole loop offline. For example, serve Qwen3-Reranker or BGE-Reranker with vLLM or route it through LiteLLM:
+
+```bash
+export KIWIX_RERANK_URL=http://localhost:8000/v1
+export KIWIX_RERANK_MODEL=BAAI/bge-reranker-v2-m3
+export KIWIX_RERANK_TIMEOUT_MS=5000
+export KIWIX_RERANK_TOP_K=20
+```
+
+Or with Qwen3-Reranker:
+
+```bash
+export KIWIX_RERANK_URL=http://localhost:8000/v1
+export KIWIX_RERANK_MODEL=Qwen/Qwen3-Reranker-0.6B
+```
+
+No API key is needed for a local server. Docker Compose deployments can reach a reranker running on the Docker host at `http://host.docker.internal:<port>/v1` thanks to the `host-gateway` mapping in `docker-compose.yml`.
+
+### Endpoint exposing `/rerank` at the root
+
+Servers such as Text Embeddings Inference (TEI) expose `/rerank` directly. Pass the server root; `kiwix-mcp` appends `/rerank` for you:
+
+```bash
+export KIWIX_RERANK_URL=http://localhost:8080
+export KIWIX_RERANK_MODEL=BAAI/bge-reranker-v2-m3
+```
+
+This calls `http://localhost:8080/rerank`. Tune `KIWIX_RERANK_TIMEOUT_MS` to match your hardware; on timeout the search silently falls back to RRF.

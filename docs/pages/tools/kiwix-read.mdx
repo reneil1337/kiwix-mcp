@@ -1,0 +1,371 @@
+---
+title: kiwix_read
+description: Read an article or page from a Kiwix book as clean Markdown, with redirect tracking, relative link rewriting, pagination, and clear handling of non-HTML media.
+---
+
+`kiwix_read` fetches a single article or page from `kiwix-serve` and returns it as
+paginated text. HTML pages are stripped of site chrome and converted to clean
+Markdown, internal links are rewritten to stable `kiwix://` URIs, redirects update
+the canonical URI, and binary media such as PDFs, images, audio, and video are
+reported without returning binary noise.
+
+The tool is read-only, idempotent, and requests content from the configured
+`kiwix-serve` instance with redirects followed and a 15-second timeout.
+
+## Parameters
+
+| Name | Type | Required | Constraints | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `uri` | string | Optional; provide `uri` or `book` | Non-empty after trimming; must start with `kiwix://` (case-insensitive); book id must be non-empty and contain no whitespace, `/`, `?`, or `#`; path must not escape the book root via `..` | None | Full `kiwix://<book>/<path>` citation URI, typically from `kiwix_search` or `kiwix_suggest`. Takes precedence over `path`. If `book` is also supplied, it must match the URI's book or the call fails. |
+| `book` | string | Required unless `uri` is provided | Non-empty after trimming; no whitespace, `/`, `?`, or `#`; must match the `uri` book when both are supplied | None | Kiwix book id from `kiwix_books` (the internal `kiwix-serve` content id used by search, suggest, and read). |
+| `path` | string | Optional with `book`; ignored when `uri` is provided | Percent-decoded safely; leading and redundant slashes collapsed; `.` and `..` segments resolved; `..` escaping the book root is an error | Empty string, meaning the book root | Article path relative to the book root, for example `A/Alan_Turing`. |
+| `max_chars` | integer | Optional | `>= 1` | `KIWIX_DEFAULT_MAX_CHARS`, which defaults to `20000` | Maximum number of characters of extracted content to return in this call. |
+| `offset` | integer | Optional | `>= 0` | `0` | Zero-based character offset into the extracted content at which to start. Values beyond the content length are clamped to the end. |
+
+`KIWIX_DEFAULT_MAX_CHARS` must be a positive integer; setting it only changes the
+default when `max_chars` is omitted. There is no upper bound on `max_chars` in the
+tool schema.
+
+## Target resolution
+
+`uri` and `book` plus `path` are resolved before any HTTP request is made:
+
+- If `uri` is provided (after trimming), it is parsed as `kiwix://<book>/<path>`.
+  The book id is validated, the path is percent-decoded safely and normalized,
+  any query string is stripped, and a fragment is preserved in the canonical URI
+  (fragments are not sent to the server; a redirect replaces the target and
+  canonical URI with the final book and path). The `path` parameter is ignored. If
+  `book` is also provided and differs from the URI's book, the call fails with a
+  book mismatch error.
+- Otherwise `book` is required and `path` defaults to an empty string. The path
+  is normalized relative to the book root: leading and duplicate slashes are
+  removed, `.` segments are dropped, and `..` pops a segment. A `..` that would
+  escape past the book root raises an error.
+- If neither a usable `uri` nor `book` is provided, the call fails with
+  `Either uri or book must be provided`.
+
+The article is fetched from `KIWIX_BASE_URL/content/<encoded book>/<encoded path>`.
+Each path segment is percent-encoded, including encoding `'` as `%27`. A missing
+article (HTTP 404) returns an error that points to `kiwix_suggest` for finding
+valid paths in the book. Other non-2xx responses and request timeouts are also
+returned as tool errors.
+
+## Redirects and canonical URIs
+
+`kiwix_read` follows HTTP redirects and inspects the final `response.url`:
+
+- If the final URL is a `kiwix-serve` content URL for a different book or path
+  than the one requested, the result is marked as redirected. The canonical
+  `uri`, `book`, and `path` are updated to the final target, the original target
+  is recorded as the requested URI, and the formatted output includes a
+  `Redirected from: <requested uri>` line below `URI: <canonical uri>`.
+- Relative links in the HTML are resolved against the final canonical book and
+  path, not the originally requested one.
+- Redirect detection uses the final URL's path. If the final URL does not map to
+  `/content/<book>/<path>`, the originally requested target stays canonical.
+- Pagination offsets apply to the extracted content of the canonical page, so
+  continuation calls should reuse the canonical `uri` shown in the response.
+
+## HTML extraction pipeline
+
+HTML responses (`text/html` and `application/xhtml+xml`) go through the following
+pipeline.
+
+### Title selection
+
+The title is taken from the first non-empty candidate among:
+
+1. The first `h1.pcs-edit-section-title` (MediaWiki PCS heading)
+2. The first `h1`
+3. The document `<title>`
+4. A fallback from the last non-empty path segment, then the book id, then
+   `Untitled`
+
+Whitespace in the title is collapsed and trimmed.
+
+### Chrome removal
+
+Always-removed elements are `script`, `style`, `noscript`, `template`, `iframe`,
+`object`, `embed`, `svg`, `canvas`, `link`, `meta`, `button`, `input`, `select`,
+`textarea`, and `form`. This removes inline scripts and styles as well as
+interactive controls.
+
+Additional site chrome selectors are also removed, covering the Kiwix toolbar,
+MediaWiki navigation and editing furniture, StackExchange-style top bars, and
+generic site layout:
+
+- Kiwix and MediaWiki: `#kiwixtoolbar`, `.kiwix`, `#mw-navigation`, `#mw-head`,
+  `#mw-panel`, `.mw-editsection`, `.mw-jump-link`, `.navbox`,
+  `.vertical-navbox`, `.sistersitebox`, `.metadata`, `.ambox`, `.noprint`,
+  `.pcs-collapse-table-container > .pcs-collapse-table-collapsed-bottom`
+- Site chrome: `.topbar`, `.site-header`, `.site-footer`, `#left-sidebar`,
+  `#sidebar`, `.js-consent-banner`, `[role="navigation"]`, `[role="banner"]`,
+  `[role="contentinfo"]`, `[aria-hidden="true"]`, `nav`, and `footer`
+
+A `<header>` element is kept only when it contains an `h1` (for example the
+MediaWiki PCS article heading); otherwise it is removed.
+
+### Content root selection
+
+The first matching root in this priority order becomes the extraction root:
+
+1. `#mw-content-text`
+2. `main`
+3. `article`
+4. `#mainbar`
+5. `#content`
+6. `body`
+
+If none of these exist, the document root is used.
+
+### Link rewriting
+
+Every `a[href]` inside the chosen root is resolved:
+
+- `#fragment` links become `kiwix://<current book>/<current path>#fragment`.
+- Relative links are resolved against the current canonical book and path. They
+  are rewritten to `kiwix://<book>/<path>` only when they stay within the same
+  book; links that resolve elsewhere are unwrapped (their text is kept and the
+  anchor is removed).
+- Root-relative links are rewritten only when they point at
+  `/content/<book>/...`; other root-relative links are unwrapped.
+- External links are preserved as-is, including explicit schemes such as
+  `https:` and `mailto:` and protocol-relative `//` URLs.
+- Unsafe schemes `javascript:`, `data:`, `blob:`, and `vbscript:` are stripped
+  case-insensitively, and the anchor is unwrapped so only its contents remain.
+- Anchors that resolve keep the resolved href (a rewritten `kiwix://` URI or
+  the original external link) and have their `title` attribute removed.
+- Empty or unusable hrefs are unwrapped.
+
+### Images
+
+Each `img` element inside the root is replaced:
+
+- If it has a non-empty trimmed `alt` attribute, the image is replaced by the
+  alt text.
+- If `alt` is missing or empty, the image is removed entirely.
+
+Image URLs are not emitted, so pages read cleanly as text.
+
+### Table handling
+
+Tables are processed innermost-first so nested layout tables unwind cleanly
+before an outer table is evaluated.
+
+A table is converted to a GFM Markdown table only when all of these conditions
+hold:
+
+- It contains no nested table.
+- It has at least one direct row (direct `tr` children or rows inside
+  `thead`, `tbody`, or `tfoot`).
+- The first row has between 2 and 12 cells inclusive.
+- The first row is inside `<thead>` or all of its cells are `<th>`.
+- Every row has the same number of direct `th`/`td` cells.
+- No cell has `colspan` or `rowspan` greater than 1.
+- No cell contains `p`, `ul`, `ol`, `pre`, `blockquote`, or `h1` through `h6`.
+
+Simple tables are converted to GFM tables with a header separator row. Cell
+content is collapsed to a single line and literal pipe characters are escaped.
+
+Any other table — including complex or nested Wikipedia infoboxes and layout
+tables — is flattened into paragraph blocks instead of being emitted as raw HTML:
+
+- A non-empty `<caption>` becomes a bold paragraph.
+- Rows with no non-empty cells are skipped.
+- A row with a single cell becomes a paragraph; a single `th` is bold, while a
+  single `td` is plain.
+- A row with exactly two cells where the first is a `th` becomes
+  `**label**: value`.
+- All other rows become one paragraph joining non-empty cells with ` | `, with
+  `th` cells bolded.
+
+This guarantees that complex and nested tables, such as Wikipedia infoboxes,
+are readable Markdown paragraphs with no leaked raw table HTML.
+
+### Markdown conversion
+
+The cleaned root HTML is converted with Turndown using:
+
+- ATX headings (`#`), fenced code blocks, and `-` list bullets
+- Strikethrough, task list items, and highlighted code block support
+- Custom GFM table rules for the simple tables described above
+
+Finally, line endings are normalized to `\n`, non-breaking spaces become regular
+spaces, runs of three or more newlines are collapsed to a blank line, and the
+result is trimmed.
+
+## Pass-through text and JSON/XML
+
+Responses are returned as raw text, still paginated and with redirect metadata,
+when their normalized media type is one of:
+
+- `text/plain`, `text/markdown`, `text/csv`, `text/tab-separated-values`
+- `application/json`, `application/xml`, `text/xml`
+- Any media type ending in `+json`
+- Any media type ending in `+xml` except `image/svg+xml`
+
+These payloads are not converted or stripped. The title falls back to the last
+path segment, the book id, or `Untitled`.
+
+HTML types are checked first, so `application/xhtml+xml` uses the HTML
+extraction pipeline rather than pass-through XML handling.
+
+## Unsupported binary media
+
+Any other content type is treated as unsupported media, including `application/pdf`,
+images such as `image/png` and `image/svg+xml`, audio, video, and
+`application/octet-stream`.
+
+For these responses `kiwix_read` cancels the response body stream instead of
+reading it, then returns a clearly formatted `Unsupported media type` report as a
+normal (non-error) tool result. The report includes:
+
+- The canonical `URI`, plus `Requested URI` when a redirect changed it
+- `Book` and `Path`
+- `Content-Type`, or `unknown`
+- `Size` when `Content-Length` is a valid non-negative safe integer, formatted as
+  bytes, KB, or MB
+- `Direct URL`, the final request URL
+- A message explaining that the media type cannot be read as text, with the
+  source URL
+
+## Pagination
+
+Content is extracted or passed through first, then sliced by character offset:
+
+- `offset` is clamped to `0..totalChars`.
+- `max_chars` defaults to `KIWIX_DEFAULT_MAX_CHARS` (default `20000`) and is at
+  least 1 character.
+- The result reports `totalChars`, `offset`, `returnedChars`, `truncated`, and,
+  when truncated, `nextOffset = offset + returnedChars`.
+- The formatted response includes a `Chars: <start>–<end> of <total>` line.
+  When more content remains, it ends with a separator and the hint:
+  `Truncated. Call kiwix_read with uri="<canonical uri>" and offset=<nextOffset> to continue reading.`
+
+Because offsets index the extracted content (converted Markdown for HTML, raw
+text for pass-through types), continuing with the canonical URI and `nextOffset`
+retrieves the next chunk. If `offset` is at or beyond the content length, the
+content is empty and `truncated` is false.
+
+## Errors
+
+Tool failures are returned with the MCP error flag and text beginning with
+`Error: `. Common cases include:
+
+- Missing target: `Either uri or book must be provided`
+- Invalid URI or book id, or a `book` parameter that disagrees with `uri`
+- Path normalization failures such as `Path escapes book root`
+- Not found (HTTP 404):
+  `Article not found (HTTP 404): <uri>. Use kiwix_suggest to discover valid paths in book "<book>".`
+- Other non-2xx responses: `Failed to read <uri>: HTTP <status> <status text>`
+- Request timeout after 15 seconds
+
+## Examples
+
+### Read by URI with pagination
+
+Request:
+
+```json
+{
+  "uri": "kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing",
+  "max_chars": 400
+}
+```
+
+Example output (abridged):
+
+```markdown
+# Alan Turing
+URI: `kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing`
+Chars: 0–400 of 48213
+
+Alan Mathison Turing (23 June 1912 – 7 June 1954) was an English mathematician,
+computer scientist, logician, cryptanalyst, philosopher and theoretical biologist.
+...
+
+---
+Truncated. Call kiwix_read with uri="kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing" and offset=400 to continue reading.
+```
+
+Continue with the canonical URI and the suggested offset:
+
+```json
+{
+  "uri": "kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing",
+  "offset": 400,
+  "max_chars": 400
+}
+```
+
+### Read by book and path
+
+Request:
+
+```json
+{
+  "book": "wikipedia_en_all_maxi_2024-01",
+  "path": "A/Alan_Turing",
+  "max_chars": 4000
+}
+```
+
+The formatted response is the same: title heading, canonical URI, character
+range, extracted Markdown content, and a continuation hint if truncated.
+
+### Redirect tracking
+
+Request:
+
+```json
+{
+  "uri": "kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing_Redirect"
+}
+```
+
+Example output (abridged):
+
+```markdown
+# Alan Turing
+URI: `kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing`
+Redirected from: `kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing_Redirect`
+Chars: 0–20000 of 48213
+
+...
+```
+
+The canonical URI and relative link base now refer to the redirect target, and
+continuation calls should use the canonical URI.
+
+### Unsupported binary media
+
+Request:
+
+```json
+{
+  "uri": "kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing.pdf"
+}
+```
+
+Example output:
+
+```markdown
+# Unsupported media type
+
+- URI: `kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing.pdf`
+- Book: wikipedia_en_all_maxi_2024-01
+- Path: A/Alan_Turing.pdf
+- Content-Type: application/pdf
+- Size: 1.2 MB
+- Direct URL: http://localhost:7272/content/wikipedia_en_all_maxi_2024-01/A/Alan_Turing.pdf
+
+Article kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing.pdf has unsupported media type "application/pdf" and cannot be read as text (for example PDF, image, audio, video, or binary content). Source URL: http://localhost:7272/content/wikipedia_en_all_maxi_2024-01/A/Alan_Turing.pdf
+```
+
+### Not found
+
+Example error text:
+
+```text
+Error: Article not found (HTTP 404): kiwix://wikipedia_en_all_maxi_2024-01/A/Not_A_Page. Use kiwix_suggest to discover valid paths in book "wikipedia_en_all_maxi_2024-01".
+```

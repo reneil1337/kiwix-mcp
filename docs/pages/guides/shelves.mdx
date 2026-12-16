@@ -1,0 +1,146 @@
+---
+title: Shelves
+description: Curated and custom catalog filters for narrowing kiwix_books and kiwix_search to the right set of ZIM books.
+---
+
+Shelves are named, reusable filters over your kiwix-serve catalog. Pass a shelf name to the `shelf` parameter of `kiwix_books` or `kiwix_search` to narrow which books are listed or searched, without spelling out book IDs, categories, or patterns each time.
+
+Shelf names are matched case-insensitively, and an unknown shelf name produces an error listing the available shelves. Shelf membership is evaluated against the cached kiwix-serve catalog, so it updates automatically when the catalog refreshes.
+
+## Built-in shelves
+
+`kiwix-mcp` ships with eight shelves. A book matches a shelf when it satisfies the language constraint (if any) and matches at least one selector in `books`, `categories`, `tags`, or `namePatterns`.
+
+| Shelf | Description | Matching rules |
+| --- | --- | --- |
+| `encyclopedia` | Wikipedia and Vikidia encyclopedias | categories: `wikipedia`, `vikidia`; namePatterns: `wikipedia`, `vikidia` |
+| `reference` | General reference works: encyclopedias, dictionaries, wikisource, wikiquote, wikibooks and wikiversity | categories: `wikipedia`, `vikidia`, `wiktionary`, `wikiquote`, `wikisource`, `wikibooks`, `wikiversity` |
+| `qa` | Stack Exchange and Q&A sites | categories: `stack_exchange`; namePatterns: `stackexchange`, `stackoverflow`, `superuser`, `serverfault`, `askubuntu`, `mathoverflow` |
+| `tech` | Programming, computing, Linux and developer documentation | namePatterns: `stackoverflow`, `serverfault`, `superuser`, `askubuntu`, `unix.stackexchange`, `security.stackexchange`, `codereview`, `softwareengineering`, `dba.stackexchange`, `devops`, `mdn`, `devdocs`, `archwiki`, `python`, `rust`, `linux`, `rfc` |
+| `books` | Books and textbooks: Gutenberg, LibreTexts, Wikibooks and Wikisource | categories: `gutenberg`, `wikibooks`, `wikisource`; namePatterns: `gutenberg`, `libretexts`, `opentextbooks`, `openstax`, `wikibooks`, `wikisource` |
+| `science` | Science, math, medicine, PhET and LibreTexts | categories: `phet`; namePatterns: `phet`, `libretexts`, `physics`, `chemistry`, `biology`, `math`, `astronomy`, `medical`, `mdwiki`, `earthscience` |
+| `diy` | Repair, DIY, survival, gardening and cooking | categories: `iFixit`, `ifixit`; namePatterns: `ifixit`, `restarters`, `appropedia`, `zimgit`, `diy.stackexchange`, `gardening`, `cooking`, `woodworking`, `electronics.stackexchange` |
+| `travel` | Travel guides | categories: `wikivoyage`; namePatterns: `wikivoyage`, `travel.stackexchange` |
+
+## Selector semantics
+
+A shelf definition has a required `name`, an optional `description`, and up to five optional string-array fields:
+
+- `books` — matches a book when an entry equals the book's `id` or `name` (case-insensitive).
+- `categories` — matches when an entry equals the book's `category` (case-insensitive).
+- `tags` — matches when any book tag equals any listed tag (case-insensitive).
+- `namePatterns` — matches when an entry appears as a case-insensitive substring of the book's `id`, `name`, or `title`.
+- `languages` — a constraint, not an OR selector.
+
+Within each non-empty selector array, any entry can match. Across `books`, `categories`, `tags`, and `namePatterns`, the groups are combined with OR: matching any one group is enough. Empty arrays are treated as absent.
+
+`languages` behaves differently: when it is non-empty, a book must match at least one of the listed languages before any other selector is considered. If a shelf has only `languages` (or no selectors at all), it matches every catalog book that passes the language constraint; with no `languages` and no selectors, it matches the entire catalog.
+
+### Language normalization
+
+Language matching understands ISO 639-1, ISO 639-2/T, ISO 639-2/B (bibliographic), and common ISO 639-3 aliases as equivalent groups, for example:
+
+- `en` and `eng`
+- `de`, `deu`, and `ger`
+- `fr`, `fra`, and `fre`
+- `es` and `spa`
+- `zh`, `zho`, and `chi`
+- `nl`, `nld`, and `dut`
+- `cs`, `ces`, and `cze`
+- `el`, `ell`, and `gre`
+- `he`, `heb`, and `iw`
+- `ro`, `ron`, and `rum`
+- `fa`, `fas`, and `per`
+- `no`, `nb`, `nn`, `nor`, `nob`, and `nno`
+
+Region and script variants such as `en-US` or `pt_BR` fall back to their primary subtag (`en`, `pt`). Unknown codes are compared lowercased, so a shelf listing `de` matches catalog books tagged `deu` or `ger`, and a shelf listing `eng` matches books tagged `en`.
+
+## Custom shelves
+
+Define custom shelves with `KIWIX_SHELVES` or `KIWIX_SHELVES_FILE`. Both accept either:
+
+- a JSON **array** of shelf objects, each requiring a non-empty string `name`
+- a JSON **object map** from shelf name to shelf definition, where the key becomes the shelf name (a `name` field, if present, must still be a non-empty string)
+
+Each definition may include `description` (optional string, defaults to empty) and the string arrays `books`, `categories`, `tags`, `namePatterns`, and `languages`. Malformed JSON, non-object shelf entries, non-string array items, or invalid field types raise a configuration error at startup.
+
+A custom shelf whose name matches a built-in shelf case-insensitively **replaces** that built-in in place and is reported with `custom: true`. Otherwise it is appended. When both `KIWIX_SHELVES_FILE` and `KIWIX_SHELVES` are set, the file is parsed first and the inline value is applied second, so an inline shelf overrides a file shelf with the same case-insensitive name.
+
+### Array syntax
+
+```json
+[
+  {
+    "name": "german-tech",
+    "description": "German-language computing and Linux books",
+    "namePatterns": ["linux", "python", "archwiki", "mdn"],
+    "languages": ["de"]
+  }
+]
+```
+
+### Object-map syntax
+
+```json
+{
+  "science": {
+    "description": "My curated science shelf",
+    "books": ["wikipedia_en_all_maxi"],
+    "categories": ["phet"],
+    "namePatterns": ["physics", "chemistry"]
+  },
+  "medical-de": {
+    "description": "German medical references",
+    "namePatterns": ["medical", "mdwiki"],
+    "languages": ["deu"]
+  }
+}
+```
+
+The object-map example above also overrides the built-in `science` shelf because names are compared case-insensitively.
+
+### Loading from a file
+
+Point `KIWIX_SHELVES_FILE` at a local JSON file:
+
+```bash
+export KIWIX_SHELVES_FILE=/etc/kiwix-mcp/shelves.json
+```
+
+An empty file is allowed and adds no shelves; an unreadable or missing path is a startup configuration error.
+
+### Inline JSON
+
+Pass the same JSON directly through `KIWIX_SHELVES`:
+
+```bash
+export KIWIX_SHELVES='{"travel":{"description":"My travel shelf","books":["wikivoyage_en_all_maxi"],"namePatterns":["wikivoyage"]}}'
+```
+
+## Discovering shelves and counts
+
+Ask `kiwix_books` for shelf summaries with `include_shelves: true`:
+
+```json
+{
+  "tool": "kiwix_books",
+  "arguments": {
+    "include_shelves": true
+  }
+}
+```
+
+The response lists each merged shelf with its name, description, matching book count, matching book IDs, and whether it is custom. You can then filter with a shelf directly:
+
+```json
+{
+  "tool": "kiwix_search",
+  "arguments": {
+    "query": "how do transistors work",
+    "shelf": "tech",
+    "limit": 10
+  }
+}
+```
+
+`kiwix_books` also accepts `shelf` alongside its other filters. Use `refresh: true` on `kiwix_books` to force a catalog refresh if you have changed ZIM files served by kiwix-serve.

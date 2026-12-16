@@ -1,0 +1,298 @@
+---
+title: kiwix_suggest
+description: Get title autocomplete suggestions from a single Kiwix book, with HTML entity decoding, highlight stripping, URI deduplication, and full-text search availability reporting.
+---
+
+`kiwix_suggest` returns title autocomplete suggestions for a single Kiwix book
+using the `kiwix-serve` `/suggest` endpoint. It is a fast way to find the exact
+title and `kiwix://` URI of an article, and it serves as the title-based
+fallback for books where full-text search is unavailable.
+
+The tool is read-only, idempotent, and queries only the configured
+`kiwix-serve` instance, with an 8-second request timeout.
+
+## When to use kiwix_suggest
+
+Use `kiwix_suggest` when:
+
+- You know (or approximately know) the article title and want a fast title
+  lookup with directly readable `kiwix://` URIs.
+- A book has no full-text search index. `kiwix_books` reports such books with
+  `searchCapability: no_index`, and `kiwix_search` lists them under
+  `no full-text index` with a note that they remain reachable via
+  `kiwix_suggest` (titles) and `kiwix_read` (articles).
+- A book is a multi-language ZIM whose full-text search is unsupported.
+  `kiwix_books` reports `searchCapability: multilang_unsupported` and
+  `kiwix_search` lists it under `multi-language/unsupported search`.
+- `kiwix_search` returns no hits and suggests title matching instead.
+- `kiwix_read` returns a 404 and recommends discovering valid paths in the book.
+
+Limitations:
+
+- It matches titles/prefixes, not article body text. Use `kiwix_search` for
+  full-text search when the book supports it.
+- It targets exactly one book per call. Get book ids from `kiwix_books`.
+- It returns candidate titles and URIs, not article content. Follow up with
+  `kiwix_read` using a returned `uri`.
+
+## Parameters
+
+| Name | Type | Required | Constraints | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `book` | string | Required | Minimum length 1; must be non-empty after trimming; whitespace-only values fail before the request | None | Kiwix book id from `kiwix_books`, the internal `kiwix-serve` content id used in `/content/<book>/...`. Sent URL-encoded as the `content` query parameter. |
+| `term` | string | Required | Minimum length 1; must be non-empty after trimming; whitespace-only values fail before the request | None | Title term or prefix to autocomplete. Sent URL-encoded as the `term` query parameter. |
+| `limit` | integer | Optional | `>= 1` and `<= 100` | `10` | Maximum number of title suggestions to return after excluding pattern entries, skipping invalid entries, and removing duplicate URIs. Internally clamped to the range 1 to 100. |
+
+The upstream request asks `kiwix-serve` for `count = limit + 2`. The extra two
+entries are headroom: `kiwix-serve` can include non-title `kind: "pattern"`
+entries, and duplicate or invalid entries may be skipped locally, so requesting
+a couple more lets the tool still return up to `limit` usable suggestions.
+
+## Upstream request
+
+`kiwix_suggest` performs a single `GET` request:
+
+```text
+GET <KIWIX_BASE_URL>/suggest?content=<encoded book>&term=<encoded term>&count=<limit + 2>
+```
+
+Trailing slashes on `KIWIX_BASE_URL` are stripped before building the URL. The
+request times out after 8 seconds. A 404 response is reported specifically as a
+missing book, and other non-2xx responses are reported as HTTP errors.
+
+## Response processing
+
+`kiwix-serve` returns a JSON array of suggestion objects. The parser processes
+entries in order and returns `book`, `term`, `suggestions`, and
+`hasFullTextFallback`.
+
+### Payload validation
+
+The response body must be valid JSON and the top-level value must be an array:
+
+- Non-JSON responses fail with
+  `kiwix-serve /suggest returned a non-JSON response`.
+- Non-array payloads fail with
+  `kiwix-serve /suggest returned a non-array payload`.
+
+Non-object entries inside the array are ignored.
+
+### Pattern entries and full-text availability
+
+Entries with `kind: "pattern"` are not returned as title suggestions. Instead,
+they set `hasFullTextFallback = true`, which makes the formatted result append:
+
+```text
+Full-text search via `kiwix_search` is also available for this book.
+```
+
+`kiwix-serve` uses trailing `kind: "pattern"` entries as a signal about the
+book's full-text search capability. The parser recognizes any entry with
+`kind: "pattern"` and excludes it from the suggestion list.
+
+### HTML entity decoding
+
+`kiwix-serve` HTML-entity-encodes suggestion fields such as labels, paths, and
+values. Both `path` and `value` are decoded before use, along with labels:
+
+- Named entities decoded: `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`,
+  `&nbsp;`, `&ndash;`, `&mdash;`, and `&hellip;`.
+- Decimal (`&#39;`) and hexadecimal (`&#x27;`) numeric character references
+  are also decoded.
+- Invalid code points are left untouched as their original entity text.
+
+This means an encoded apostrophe such as `&apos;` works correctly in both the
+displayed `value` and the article `path`, for example a path containing
+`O&apos;Neill&apos;s_Book` becomes `O'Neill's_Book`.
+
+### Labels and highlight markup
+
+Suggestion labels are entity-encoded as a whole, including any highlight markup.
+For example, `kiwix-serve` may send:
+
+```text
+&apos;O&apos;Neill&apos;s &lt;b&gt;Book&lt;/b&gt;
+```
+
+The parser decodes HTML entities first, then strips HTML tags such as `<b>` and
+`</b>` from the label and trims whitespace. The cleaned label is stored as
+`label` only when non-empty, and it is used as a fallback title when `value` is
+empty.
+
+Title resolution for each suggestion is:
+
+1. Decoded and trimmed `value`, when present
+2. Cleaned `label`, when present
+3. The decoded and trimmed `path`
+
+### Path normalization and URI construction
+
+A suggestion is skipped when its `path` is missing, not a string, or empty. For
+valid paths:
+
+- The path is HTML-entity-decoded, then normalized relative to the book root
+  (leading and duplicate slashes are collapsed and `.`/`..` segments resolved).
+- Paths that are malformed or escape the book root are skipped.
+- A canonical `kiwix://<book>/<path>` URI is built with `formatKiwixUri`, which
+  safely percent-decodes the path and escapes URI-significant characters such
+  as `#`, `?`, and literal percent sequences.
+- Suggestions whose URI cannot be constructed are skipped.
+
+### Deduplication and limit
+
+URIs are deduplicated with a seen-set: the first occurrence of each canonical
+`kiwix://` URI is kept and later duplicates are skipped. After pattern entries
+are excluded, invalid entries are skipped, duplicates are removed, and the
+remaining suggestions are cut to `limit`.
+
+Each suggestion contains `title`, `path`, and `uri`, plus `label` when the
+cleaned label is non-empty. The formatted text response lists the numbered
+title and URI; it does not print `path` or `label` separately.
+
+## Output format
+
+A successful call returns text shaped like:
+
+```markdown
+## Suggestions for "<term>" in <book>
+suggestions: <count>
+
+1. **<title>** — `<kiwix://book/path>`
+2. **<title>** — `<kiwix://book/path>`
+```
+
+When no suggestions remain, the body is:
+
+```markdown
+## Suggestions for "<term>" in <book>
+suggestions: 0
+
+No title suggestions found in <book> for "<term>".
+```
+
+If any `kind: "pattern"` entry was present, the following note is appended after
+a blank line (whether or not there are suggestions):
+
+```markdown
+Full-text search via `kiwix_search` is also available for this book.
+```
+
+## Errors
+
+Failures are returned as MCP tool errors with text beginning with `Error: `:
+
+| Condition | Error text |
+| --- | --- |
+| Book id empty or whitespace-only | `Suggest requires a non-empty book id` |
+| Term empty or whitespace-only | `Suggest requires a non-empty search term` |
+| HTTP 404 from `/suggest` | `Book not found: <book>` |
+| Other non-2xx HTTP status | `Kiwix suggest HTTP <status> <status text>` |
+| Timeout or network failure | `Suggest request failed: <reason>` (timeouts use `request timed out`) |
+| Response body is not JSON | `kiwix-serve /suggest returned a non-JSON response` |
+| JSON payload is not an array | `kiwix-serve /suggest returned a non-array payload` |
+
+An empty suggestion list is not an error; it returns `suggestions: 0` with the
+"no title suggestions found" message. If a 404 occurs, verify the book id with
+`kiwix_books`; book ids are the catalogue content ids, not display titles.
+
+## Examples
+
+### Basic title lookup
+
+Request:
+
+```json
+{
+  "book": "wikipedia_en_all_maxi_2024-01",
+  "term": "turing",
+  "limit": 3
+}
+```
+
+Example output:
+
+```markdown
+## Suggestions for "turing" in wikipedia_en_all_maxi_2024-01
+suggestions: 3
+
+1. **Alan Turing** — `kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing`
+2. **Turing test** — `kiwix://wikipedia_en_all_maxi_2024-01/A/Turing_test`
+3. **Turing machine** — `kiwix://wikipedia_en_all_maxi_2024-01/A/Turing_machine`
+
+Full-text search via `kiwix_search` is also available for this book.
+```
+
+Then read the chosen page:
+
+```json
+{
+  "uri": "kiwix://wikipedia_en_all_maxi_2024-01/A/Alan_Turing",
+  "max_chars": 4000
+}
+```
+
+### Entity decoding, label cleaning, deduplication, and pattern entries
+
+Upstream `/suggest` response (abridged):
+
+```json
+[
+  {
+    "value": "O&apos;Neill&apos;s Book",
+    "label": "O&apos;Neill&apos;s &lt;b&gt;Book&lt;/b&gt;",
+    "path": "A/O&apos;Neill&apos;s_Book"
+  },
+  {
+    "value": "O&apos;Neill&apos;s Book",
+    "label": "O&apos;Neill&apos;s &lt;b&gt;Book&lt;/b&gt;",
+    "path": "A/O&apos;Neill&apos;s_Book"
+  },
+  {
+    "kind": "pattern"
+  }
+]
+```
+
+Requested with `book` set to `wikipedia_en_all_maxi_2024-01` and `term` set to
+`o'neill`, the duplicate URI is dropped, the pattern entry is excluded and
+flags full-text availability, entities are decoded in the value and path, and
+the `<b>` highlight markup is stripped from the label.
+
+Example formatted output:
+
+```markdown
+## Suggestions for "o'neill" in wikipedia_en_all_maxi_2024-01
+suggestions: 1
+
+1. **O'Neill's Book** — `kiwix://wikipedia_en_all_maxi_2024-01/A/O'Neill's_Book`
+
+Full-text search via `kiwix_search` is also available for this book.
+```
+
+### No suggestions
+
+Request:
+
+```json
+{
+  "book": "wikipedia_en_all_maxi_2024-01",
+  "term": "zzzz"
+}
+```
+
+Example output:
+
+```markdown
+## Suggestions for "zzzz" in wikipedia_en_all_maxi_2024-01
+suggestions: 0
+
+No title suggestions found in wikipedia_en_all_maxi_2024-01 for "zzzz".
+```
+
+### Unknown book
+
+Example error text:
+
+```text
+Error: Book not found: wikipedia_does_not_exist
+```
