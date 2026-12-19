@@ -26,7 +26,7 @@ Client configuration snippets live in
 ## Step 0 — Start here: already connected or already set up?
 
 **Shortcut:** if the four kiwix tools are already callable in this session
-(harnesses may prefix them, for example `mcp__kiwix__kiwix_books` — match by
+(harnesses may prefix them, for example `mcp__lab_intel__kiwix__kiwix_books` — match by
 the `kiwix_*` suffix: `kiwix_books`, `kiwix_search`, `kiwix_read`,
 `kiwix_suggest`), or the user already supplied a server URL and optional auth
 key, **skip the setup questions and go straight to
@@ -233,7 +233,7 @@ a built-in shelf with the same name, and inline `KIWIX_SHELVES` wins over
 
 All four tools are read-only and return compact text plus stable
 `kiwix://<book>/<path>` citation URIs. Harnesses may prefix tool names (for
-example `mcp__kiwix__kiwix_books`); match them by the `kiwix_*` suffix shown
+example `mcp__lab_intel__kiwix__kiwix_books`); match them by the `kiwix_*` suffix shown
 below.
 
 | Tool | Required | Optional | Purpose |
