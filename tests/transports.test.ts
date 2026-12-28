@@ -60,7 +60,7 @@ describe("HTTP transport", () => {
     const response = await fetch(running!.healthUrl);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual({ status: "ok", service: "kiwix-mcp" });
+    expect(await response.json()).toEqual({ status: "ok" });
   });
 
   it("HEAD /healthz returns 200 with json content type", async () => {
@@ -234,10 +234,7 @@ describe("HTTP transport authentication", () => {
   it("GET /healthz still returns 200 without any auth header", async () => {
     const response = await fetch(running!.healthUrl);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      status: "ok",
-      service: "kiwix-mcp",
-    });
+    expect(await response.json()).toEqual({ status: "ok" });
   });
 
   it.each(["POST", "GET", "DELETE"] as const)(

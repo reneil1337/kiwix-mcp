@@ -70,6 +70,11 @@ function writeJson(
   res.statusCode = status;
   res.setHeader("content-type", "application/json");
   res.setHeader("content-length", Buffer.byteLength(payload));
+  res.setHeader("content-security-policy", "frame-ancestors 'self'; base-uri 'self'; object-src 'none'");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "SAMEORIGIN");
+  res.setHeader("referrer-policy", "strict-origin-when-cross-origin");
+  res.setHeader("permissions-policy", "camera=(self), microphone=(self), geolocation=()");
   for (const [key, value] of Object.entries(headers)) {
     res.setHeader(key, value);
   }
@@ -147,7 +152,7 @@ export async function startHttpTransport(
 
     if (pathname === healthPath) {
       if (method === "GET" || method === "HEAD") {
-        writeJson(res, 200, { status: "ok", service: "kiwix-mcp" }, {}, method === "HEAD");
+        writeJson(res, 200, { status: "ok" }, {}, method === "HEAD");
         return;
       }
       writeJson(res, 405, { error: "Method not allowed" }, { Allow: "GET, HEAD" });

@@ -699,10 +699,7 @@ describe("kiwix-mcp end-to-end over Streamable HTTP", () => {
     expect(running).toBeDefined();
     const response = await fetch(running!.healthUrl);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      status: "ok",
-      service: "kiwix-mcp",
-    });
+    expect(await response.json()).toEqual({ status: "ok" });
   });
 
   it("lists the four kiwix tools over MCP", async () => {
@@ -731,10 +728,7 @@ describe("kiwix-mcp end-to-end over Streamable HTTP", () => {
     try {
       const health = await fetch(protectedServer.healthUrl);
       expect(health.status).toBe(200);
-      expect(await health.json()).toEqual({
-        status: "ok",
-        service: "kiwix-mcp",
-      });
+      expect(await health.json()).toEqual({ status: "ok" });
 
       const unauthorized = await fetch(protectedServer.url, {
         method: "POST",
